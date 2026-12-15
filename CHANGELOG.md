@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Safe defaults**: Mihomo `external-controller` now binds `127.0.0.1:9090` (was `0.0.0.0`), the hardcoded default Mihomo secret and public dashboard CORS origins / `allow-private-network` were removed from the shipped config, Swagger is off by default everywhere, and example credentials were blanked. Auth token / Mihomo secret are generated per-install on first run instead of shipping shared defaults.
+- **Pinned build assets**: Mihomo core bumped to `v1.19.35`; core, geo data, Zashboard (`v3.30.0`), MetaCubeXD (`v1.280.2`) and Yacd (pinned commit) downloads are version- + sha256-pinned and verified before unpacking in the root Makefile, OpenWrt script/package, and Dockerfile. Geo data's rolling `latest` release is pinned by hash. See `docs/openwrt/03-build-system.md` for the update procedure.
+
+### Fixed
+- **OpenWrt procd triggers**: parameterized respawn (`3600 5 5`), `wan` interface-up trigger with 15s debounce re-applies routing after reconnect/fw4 reload, and the dead UCI reload trigger (config is YAML) was removed.
+- **OpenWrt 25.12 docs**: README/install docs now distinguish `.ipk`/`opkg` (<= 24.10) from `.apk`/`apk add --allow-untrusted` (25.12).
+- **Local SDK builds**: OpenWrt `Build/Prepare` source root is overridable via `MIHOMOMBRENG_SRC_DIR` (default `/feed` for gh-action-sdk) instead of a hardcoded absolute path.
+
+### Changed
+- **Single routing mode**: Settings/Dashboard now offer one Mode (TUN / TProxy / Disable) for TCP+UDP instead of separate TCP/UDP selects; TUN device/stack fields show only in TUN mode and bypass lists only in TProxy mode. The `tcp`/`udp` config fields remain for compatibility but must agree: legacy mixed values and the removed `redirect` mode are migrated on load (tun wins, otherwise tproxy) with a warning, the API rejects mixed/redirect submissions, and routing setup normalizes defensively so two routing managers can never be installed at once.
+- **CI/toolchain**: Node 20 (EOL) replaced by Node 22 (release/Docker) and a 22/24 CI matrix; CI now runs `go vet`, `govulncheck`, and `go test -race`. AGENTS.md toolchain updated to Go 1.25 / Node 22-24.
+- Removed the committed 44 MB `backend/server` binary and `backend/build_errors.txt`; `.gitignore` now covers local build binaries.
+
 ## [1.2.7] - 2026-07-27
 
 ### Added

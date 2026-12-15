@@ -388,7 +388,7 @@ _('Command failed: %s')
 
 ### Manual Testing
 
-1. **Install packages**: `opkg install mihombreng_*.ipk luci-app-mihombreng_*.ipk`
+1. **Install packages**: OpenWrt <= 24.10: `opkg install mihombreng_*.ipk luci-app-mihombreng_*.ipk`; OpenWrt 25.12: `apk add --allow-untrusted mihombreng-*.apk luci-app-mihombreng-*.apk`
 2. **Access LuCI**: `http://openwrt/cgi-bin/luci`
 3. **Navigate**: Services → Mihombreng
 4. **Test Dashboard**: Verify iframe loads

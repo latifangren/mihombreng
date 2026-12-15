@@ -1,70 +1,77 @@
 package middleware
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
-// TokenAuth creates a Gin middleware for bearer token validation.
-func TokenAuth(expectedToken string) gin.HandlerFunc {
+// WSSubprotocolMarker is offered by the web UI as the first WebSocket
+// subprotocol; the second subprotocol carries base64url(auth credential).
+// The server echoes only the marker, never the credential.
+const WSSubprotocolMarker = "mihombreng-auth"
+
+func constantTimeEqual(a, b string) bool {
+	ha := sha256.Sum256([]byte(a))
+	hb := sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
+}
+
+// TokenAuth validates against a fixed credential. Prefer TokenAuthFunc
+// so rotation via PUT /app/config takes effect without a restart.
+func TokenAuth(expected string) gin.HandlerFunc {
+	return TokenAuthFunc(func() string { return expected })
+}
+
+// TokenAuthFunc is fail-closed: an empty configured credential rejects
+// every request instead of skipping authentication. Credentials are
+// accepted only via the Authorization header or the WebSocket
+// subprotocol, never via query string (logs / browser history).
+func TokenAuthFunc(expected func() string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// If no token is configured, skip authentication
-		if expectedToken == "" {
-			c.Next()
+		want := expected()
+		if want == "" {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+				"error": "unauthorized: server auth credential is not configured",
+			})
 			return
 		}
 
-		var token string
-
-		// 1. Try to get token from Authorization header
-		authHeader := c.GetHeader("Authorization")
-		if authHeader != "" {
+		if authHeader := c.GetHeader("Authorization"); authHeader != "" {
 			parts := strings.SplitN(authHeader, " ", 2)
-			if len(parts) == 2 && strings.ToLower(parts[0]) == "bearer" {
-				token = parts[1]
+			if len(parts) == 2 && strings.EqualFold(parts[0], "bearer") &&
+				constantTimeEqual(strings.TrimSpace(parts[1]), want) {
+				c.Next()
+				return
 			}
 		}
 
-		// 2. Try WebSocket Sec-WebSocket-Protocol header
-		if token == "" {
-			secProtocol := c.GetHeader("Sec-WebSocket-Protocol")
-			if secProtocol != "" {
-				// The client might send: wss, token
-				// Or just the token.
-				// For safety, we can check if it matches the token exactly.
-				// However, if the protocol list is comma-separated, it's better to split and trim.
-				protos := strings.Split(secProtocol, ",")
-				for _, p := range protos {
-					pt := strings.TrimSpace(p)
-					if pt == expectedToken {
-						token = expectedToken
-						break
+		if secProtocol := c.GetHeader("Sec-WebSocket-Protocol"); secProtocol != "" {
+			protos := strings.Split(secProtocol, ",")
+			for i, p := range protos {
+				p = strings.TrimSpace(p)
+				if p == WSSubprotocolMarker && i+1 < len(protos) {
+					encoded := strings.TrimSpace(protos[i+1])
+					if decoded, err := base64.RawURLEncoding.DecodeString(encoded); err == nil &&
+						constantTimeEqual(string(decoded), want) {
+						c.Next()
+						return
 					}
+				}
+				// Legacy clients sent the raw credential as subprotocol.
+				if constantTimeEqual(p, want) {
+					c.Next()
+					return
 				}
 			}
 		}
 
-		// 3. Try ?token=... query parameter
-		if token == "" {
-			token = c.Query("token")
-		}
-
-		if token == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"error": "unauthorized: missing token",
-			})
-			return
-		}
-
-		if token != expectedToken {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"error": "unauthorized: invalid token",
-			})
-			return
-		}
-
-		c.Next()
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+			"error": "unauthorized: missing or invalid credential",
+		})
 	}
 }

@@ -3,6 +3,9 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import ConfigEditorPage from "./page";
 import { mihomoApi } from "@/services/api";
 
+// Mock the locally-bundled Monaco setup (real monaco needs browser APIs jsdom lacks)
+vi.mock("@/lib/monaco-local", () => ({}));
+
 // Mock Monaco Editor
 vi.mock("@monaco-editor/react", () => {
   return {

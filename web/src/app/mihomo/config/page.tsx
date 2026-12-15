@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useModalAccessibility } from "@/hooks/use-modal-accessibility";
 import type { ReactNode } from "react";
 import Editor, { DiffEditor, type OnMount } from "@monaco-editor/react";
+import "@/lib/monaco-local";
 import { RetroBtn } from "@/components/ui/retro-btn";
 import { Badge } from "@/components/ui/badge";
 import { DataState, FreshnessPill } from "@/components/ui/data-state";

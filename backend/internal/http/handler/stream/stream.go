@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mihombreng/internal/domain"
+	"mihombreng/internal/http/middleware"
 	"mihombreng/pkg/apperror"
 	"mihombreng/pkg/config"
 
@@ -23,9 +24,8 @@ import (
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
-	CheckOrigin: func(r *http.Request) bool {
-		return true
-	},
+	CheckOrigin:     middleware.SameOriginWS,
+	Subprotocols:    []string{middleware.WSSubprotocolMarker},
 }
 
 type StreamHandler struct {
@@ -307,7 +307,7 @@ func (h *StreamHandler) StreamConnections(c *gin.Context) {
 				continue
 			}
 
-			body, err := io.ReadAll(resp.Body)
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 			resp.Body.Close()
 			if err != nil {
 				continue

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"mihombreng/internal/domain"
+	"mihombreng/internal/http/middleware"
 	"mihombreng/pkg/apperror"
 	"mihombreng/pkg/config"
 
@@ -257,9 +258,8 @@ func (h *MihomoHandler) Restart(c *gin.Context) {
 }
 
 var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool {
-		return true
-	},
+	CheckOrigin:  middleware.SameOriginWS,
+	Subprotocols: []string{middleware.WSSubprotocolMarker},
 }
 
 // ProxyToMihomoAPI godoc
@@ -317,9 +317,7 @@ func (h *MihomoHandler) ProxyToMihomoAPI(c *gin.Context) {
 		director(req)
 		req.Host = targetURL.Host
 		req.URL.Path = path
-		if c.Request.URL.RawQuery != "" {
-			req.URL.RawQuery = c.Request.URL.RawQuery
-		}
+		req.URL.RawQuery = stripCredentialQuery(c.Request.URL.RawQuery)
 		if h.appConfig.Mihomo.APISecret != "" {
 			req.Header.Set("Authorization", "Bearer "+h.appConfig.Mihomo.APISecret)
 		} else {
@@ -328,8 +326,9 @@ func (h *MihomoHandler) ProxyToMihomoAPI(c *gin.Context) {
 	}
 
 	proxy.ModifyResponse = func(r *http.Response) error {
-		// Allow CORS from our frontend setup
-		r.Header.Set("Access-Control-Allow-Origin", "*")
+		// Same-origin UI only: never widen CORS on the proxied API.
+		r.Header.Del("Access-Control-Allow-Origin")
+		r.Header.Del("Access-Control-Allow-Credentials")
 		return nil
 	}
 
@@ -347,8 +346,8 @@ func (h *MihomoHandler) proxyWebsocket(c *gin.Context, targetURL *url.URL) {
 		wsScheme = "wss"
 	}
 	upstreamURL := fmt.Sprintf("%s://%s%s", wsScheme, targetURL.Host, targetURL.Path)
-	if c.Request.URL.RawQuery != "" {
-		upstreamURL += "?" + c.Request.URL.RawQuery
+	if q := stripCredentialQuery(c.Request.URL.RawQuery); q != "" {
+		upstreamURL += "?" + q
 	}
 
 	reqHeader := make(http.Header)
@@ -479,7 +478,7 @@ func (h *MihomoHandler) GetMemory(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	payload := parseSSEJSONObject(body)
 	if err != nil && len(payload) == 0 {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -542,7 +541,7 @@ func (h *MihomoHandler) GetTraffic(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	payload := parseSSEJSONObject(body)
 	if err != nil && len(payload) == 0 {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -931,7 +930,7 @@ func (h *MihomoHandler) CloseConnection(c *gin.Context) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
-		body, err := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 		errStr := string(body)
 		if err != nil {
 			errStr = "failed to read error response: " + err.Error()
@@ -1051,4 +1050,24 @@ func (h *MihomoHandler) ValidateRouting(c *gin.Context) {
 			"issues": issues,
 		},
 	})
+}
+
+// stripCredentialQuery removes credential-bearing query parameters so
+// they are never forwarded to the Mihomo core or its logs.
+func stripCredentialQuery(rawQuery string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return ""
+	}
+	for k := range values {
+		lk := strings.ToLower(k)
+		if strings.Contains(lk, "token") || strings.Contains(lk, "secret") ||
+			strings.Contains(lk, "password") || strings.Contains(lk, "auth") {
+			values.Del(k)
+		}
+	}
+	return values.Encode()
 }

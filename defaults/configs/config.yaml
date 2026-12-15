@@ -9,17 +9,14 @@ bind-address: '*'
 routing-mark: 0x100
 log-level: warning
 ipv6: false
-external-controller: 0.0.0.0:9090
+# Controller hanya loopback: akses dashboard/API lewat reverse-proxy mihombreng.
+external-controller: 127.0.0.1:9090
 external-ui: ui
-secret: "mihombreng"
-external-controller-cors:
-  allow-private-network: true
-  allow-origins:
-    - tauri://localhost
-    - http://tauri.localhost
-    - https://yacd.metacubex.one
-    - https://metacubex.github.io
-    - https://board.zash.run.place
+# Kosong di default terkemas. Secret acak per-instalasi digenerate/diisi saat
+# first-run oleh mihombreng; JANGAN hardcode secret bersama di repo/config contoh.
+secret: ""
+# external-controller-cors sengaja tidak diset: tanpa origin publik dan tanpa
+# allow-private-network. Dashboard diakses lewat proxy mihombreng (loopback).
 experimental:
   ignore-resolve-fail: true
   sniff-tls-sni: true
@@ -74,6 +71,8 @@ dns:
 geodata-mode: true
 geodata-loader: memconservative
 global-client-fingerprint: chrome
+# URL runtime geox mengikuti rilis rolling upstream (auto-update data geo).
+# Salinan yang dibundel saat build dipin sha256 (lihat Makefile/docs build).
 geox-url:
   mmdb: https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/country.mmdb
   geoip: https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.dat

@@ -10,20 +10,27 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mihombreng/pkg/ssrfguard"
 )
 
 type WebDAVTarget struct {
-	config   TargetConfig
-	status   SyncStatus
-	mu       sync.Mutex
-	client   *http.Client
-	baseURL  string
+	config  TargetConfig
+	status  SyncStatus
+	mu      sync.Mutex
+	client  *http.Client
+	baseURL string
 }
 
 func NewWebDAVTarget(cfg TargetConfig) *WebDAVTarget {
 	return &WebDAVTarget{
 		config: cfg,
-		client: &http.Client{Timeout: 30 * time.Second},
+		client: ssrfguard.NewClient(ssrfguard.Options{
+			AllowPrivate:               cfg.AllowPrivateFetch,
+			AllowLoopback:              true,
+			RequireHTTPSUnlessLoopback: true,
+			Timeout:                    60 * time.Second,
+		}),
 	}
 }
 
@@ -58,10 +65,13 @@ func (t *WebDAVTarget) TestConnection() error {
 }
 
 func (t *WebDAVTarget) Upload(filename string, reader io.Reader) error {
+	if !validRemoteFilename(filename) {
+		return fmt.Errorf("invalid backup filename")
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	uploadURL := t.config.URL + "/" + url.PathEscape(filename)
+	uploadURL := strings.TrimSuffix(t.config.URL, "/") + "/" + url.PathEscape(filename)
 	req, err := t.NewRequest("PUT", uploadURL, reader)
 	if err != nil {
 		t.status.LastSyncError = err.Error()
@@ -77,7 +87,7 @@ func (t *WebDAVTarget) Upload(filename string, reader io.Reader) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := ssrfguard.ReadAllLimited(resp.Body, 64*1024)
 		t.status.LastSyncError = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body))
 		return fmt.Errorf("upload failed with status %d", resp.StatusCode)
 	}
@@ -106,7 +116,7 @@ func (t *WebDAVTarget) List() ([]RemoteEntry, error) {
 		return nil, fmt.Errorf("list failed with status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := ssrfguard.ReadAllLimited(resp.Body, ssrfguard.MaxFetchBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +125,10 @@ func (t *WebDAVTarget) List() ([]RemoteEntry, error) {
 }
 
 func (t *WebDAVTarget) Delete(filename string) error {
-	deleteURL := t.config.URL + "/" + url.PathEscape(filename)
+	if !validRemoteFilename(filename) {
+		return fmt.Errorf("invalid backup filename")
+	}
+	deleteURL := strings.TrimSuffix(t.config.URL, "/") + "/" + url.PathEscape(filename)
 	req, err := t.NewRequest("DELETE", deleteURL, nil)
 	if err != nil {
 		return err
@@ -156,7 +169,7 @@ type multiStatus struct {
 }
 
 type davResponse struct {
-	Href     string    `xml:"href"`
+	Href     string     `xml:"href"`
 	PropStat []propStat `xml:"propstat"`
 }
 

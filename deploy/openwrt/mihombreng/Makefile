@@ -9,7 +9,26 @@ PKG_LICENSE:=MIT
 
 PKG_BUILD_DEPENDS:=node/host golang/host
 
-MIHOMO_VERSION:=v1.19.29
+# Aset pihak ketiga dipin versi + sha256, diverifikasi SEBELUM unpack;
+# mismatch = build gagal keras. Update hash: docs/openwrt/03-build-system.md.
+# Geo upstream hanya rilis rolling 'latest' -> pin efektif = sha256 (2026-12-16).
+MIHOMO_VERSION:=v1.19.35
+GEO_VERSION:=latest
+ZASHBOARD_VERSION:=v3.30.0
+METACUBEXD_VERSION:=v1.280.2
+SHA256_AMD64_V1:=9380a643f794c115f4ac25ee6a78267e88992290222dea2b3e3523ae5e622ccb
+SHA256_AMD64:=1230ba33f77f9da3a79583a4ebaacf12c4fb61884a4e9f178e96ced3f685f72a
+SHA256_ARM64:=c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94
+SHA256_ARMV7:=d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68
+SHA256_MIPS_SOFTFLOAT:=5bd5836bfc92e0637da0921aae8615a9968b0a6f583cd290aba9a712587e1924
+SHA256_MIPSLE_SOFTFLOAT:=3637b2b72c87cd38a5769ea01214226893e115bfd91af817f2e07f7cd1958c0d
+SHA256_386:=139ca52dd4514cbe27e49643885005e82058e9a52ec966d71ee4bf971a901423
+SHA256_GEO_COUNTRY_MMDB:=c03dce77031b24ae3fe1aa1c2206cedf8cbbbd0b563002f6e83f71d72a8584aa
+SHA256_GEO_GEOIP_DAT:=51f2d65dc6427334235b09e1477963c087241d25f0c16bbf9da744d1f4b51013
+SHA256_GEO_GEOSITE_DAT:=39938593b6cbc7b143daf4ab057a3576fe01a77f0d7b140def3f9f96e182b1b2
+SHA256_GEO_GEOIP_METADB:=4d71e52bd50b84b0a4e53c75ae237816f35c3b769b1de6ad79221d46f6f70887
+SHA256_ZASHBOARD:=1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7
+SHA256_METACUBEXD:=feeae9a2fbd9fe63cb7ce9aafc009e4ddfc2fb51fedbb552848d827c4caec565
 
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
@@ -26,6 +45,26 @@ else ifeq ($(GO_ARCH),aarch64)
   MIHOMO_ARCH:=arm64
 endif
 
+# Pin sha256 core per suffix arsitektur; kosong = build gagal keras (bukan skip)
+MIHOMO_SHA256:=
+ifeq ($(MIHOMO_ARCH),amd64)
+  MIHOMO_SHA256:=$(SHA256_AMD64)
+else ifeq ($(MIHOMO_ARCH),arm64)
+  MIHOMO_SHA256:=$(SHA256_ARM64)
+else ifeq ($(MIHOMO_ARCH),armv7)
+  MIHOMO_SHA256:=$(SHA256_ARMV7)
+else ifeq ($(MIHOMO_ARCH),mips-softfloat)
+  MIHOMO_SHA256:=$(SHA256_MIPS_SOFTFLOAT)
+else ifeq ($(MIHOMO_ARCH),mipsle-softfloat)
+  MIHOMO_SHA256:=$(SHA256_MIPSLE_SOFTFLOAT)
+else ifeq ($(MIHOMO_ARCH),386)
+  MIHOMO_SHA256:=$(SHA256_386)
+endif
+
+# Root source repo: default layout gh-action-sdk (/feed). SDK lokal override:
+#   make package/mihombreng/compile MIHOMOMBRENG_SRC_DIR=/path/ke/repo
+MIHOMOMBRENG_SRC_DIR?=/feed
+
 define Package/mihombreng
   SECTION:=net
   CATEGORY:=Network
@@ -39,10 +78,11 @@ define Package/mihombreng/description
 endef
 
 define Build/Prepare
-	cp -a /feed/web $(PKG_BUILD_DIR)/web
-	cp -a /feed/backend $(PKG_BUILD_DIR)/backend
+	mkdir -p $(PKG_BUILD_DIR)
+	cp -a $(MIHOMOMBRENG_SRC_DIR)/web $(PKG_BUILD_DIR)/web
+	cp -a $(MIHOMOMBRENG_SRC_DIR)/backend $(PKG_BUILD_DIR)/backend
 	mkdir -p $(PKG_BUILD_DIR)/files
-	cp -a /feed/defaults/* $(PKG_BUILD_DIR)/files/
+	cp -a $(MIHOMOMBRENG_SRC_DIR)/defaults/* $(PKG_BUILD_DIR)/files/
 endef
 
 define Build/Compile
@@ -81,25 +121,33 @@ define Build/Compile
 		printf '<!doctype html><title>smoke-build-placeholder</title>' > $(PKG_BUILD_DIR)/ui/zashboard/index.html; \
 		printf '<!doctype html><title>smoke-build-placeholder</title>' > $(PKG_BUILD_DIR)/ui/metacubexd/index.html; \
 	else \
-		echo "Downloading Mihomo $(MIHOMO_VERSION)..."; \
+		echo "Downloading Mihomo $(MIHOMO_VERSION) ($(MIHOMO_ARCH))..."; \
+		test -n "$(MIHOMO_SHA256)" || { echo "ERROR: tidak ada pin sha256 Mihomo untuk arsitektur '$(MIHOMO_ARCH)'; tambahkan pin dulu (docs/openwrt/03-build-system.md)"; exit 1; }; \
 		wget -q -O $(PKG_BUILD_DIR)/mihomo.gz "https://github.com/MetaCubeX/mihomo/releases/download/$(MIHOMO_VERSION)/mihomo-linux-$(MIHOMO_ARCH)-$(MIHOMO_VERSION).gz"; \
+		echo "$(MIHOMO_SHA256)  $(PKG_BUILD_DIR)/mihomo.gz" | sha256sum -c -; \
 		gunzip -f $(PKG_BUILD_DIR)/mihomo.gz; \
 		chmod +x $(PKG_BUILD_DIR)/mihomo; \
-		echo "Downloading GeoIP assets..."; \
-		wget -q -O $(PKG_BUILD_DIR)/country.mmdb https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/country.mmdb; \
-		wget -q -O $(PKG_BUILD_DIR)/geoip.dat https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.dat; \
-		wget -q -O $(PKG_BUILD_DIR)/geosite.dat https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat; \
-		wget -q -O $(PKG_BUILD_DIR)/geoip.metadb https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb; \
-		echo "Downloading Zashboard..."; \
-		curl -sL -o $(PKG_BUILD_DIR)/zashboard.zip "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip"; \
+		echo "Downloading GeoIP assets (pinned sha256)..."; \
+		wget -q -O $(PKG_BUILD_DIR)/country.mmdb https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/country.mmdb; \
+		echo "$(SHA256_GEO_COUNTRY_MMDB)  $(PKG_BUILD_DIR)/country.mmdb" | sha256sum -c -; \
+		wget -q -O $(PKG_BUILD_DIR)/geoip.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/geoip.dat; \
+		echo "$(SHA256_GEO_GEOIP_DAT)  $(PKG_BUILD_DIR)/geoip.dat" | sha256sum -c -; \
+		wget -q -O $(PKG_BUILD_DIR)/geosite.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/geosite.dat; \
+		echo "$(SHA256_GEO_GEOSITE_DAT)  $(PKG_BUILD_DIR)/geosite.dat" | sha256sum -c -; \
+		wget -q -O $(PKG_BUILD_DIR)/geoip.metadb https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/geoip.metadb; \
+		echo "$(SHA256_GEO_GEOIP_METADB)  $(PKG_BUILD_DIR)/geoip.metadb" | sha256sum -c -; \
+		echo "Downloading Zashboard $(ZASHBOARD_VERSION)..."; \
+		curl -fsSL -o $(PKG_BUILD_DIR)/zashboard.zip "https://github.com/Zephyruso/zashboard/releases/download/$(ZASHBOARD_VERSION)/dist.zip"; \
+		echo "$(SHA256_ZASHBOARD)  $(PKG_BUILD_DIR)/zashboard.zip" | sha256sum -c -; \
 		mkdir -p $(PKG_BUILD_DIR)/ui/zashboard; \
-		unzip -q $(PKG_BUILD_DIR)/zashboard.zip -d $(PKG_BUILD_DIR)/temp_zashboard; \
+		unzip -q -o $(PKG_BUILD_DIR)/zashboard.zip -d $(PKG_BUILD_DIR)/temp_zashboard; \
 		mv $(PKG_BUILD_DIR)/temp_zashboard/dist/* $(PKG_BUILD_DIR)/ui/zashboard/; \
 		rm -rf $(PKG_BUILD_DIR)/temp_zashboard $(PKG_BUILD_DIR)/zashboard.zip; \
-		echo "Downloading MetaCubeXD..."; \
-		curl -sL -o $(PKG_BUILD_DIR)/metacubexd.tgz "https://github.com/MetaCubeX/metacubexd/releases/latest/download/compressed-dist.tgz"; \
+		echo "Downloading MetaCubeXD $(METACUBEXD_VERSION)..."; \
+		curl -fsSL -o $(PKG_BUILD_DIR)/metacubexd.tgz "https://github.com/MetaCubeX/metacubexd/releases/download/$(METACUBEXD_VERSION)/compressed-dist.tgz"; \
+		echo "$(SHA256_METACUBEXD)  $(PKG_BUILD_DIR)/metacubexd.tgz" | sha256sum -c -; \
 		mkdir -p $(PKG_BUILD_DIR)/ui/metacubexd; \
-		tar -xzf $(PKG_BUILD_DIR)/metacubexd.tgz -C $(PKG_BUILD_DIR)/ui/metacubexd; \
+		tar --no-same-owner -xzf $(PKG_BUILD_DIR)/metacubexd.tgz -C $(PKG_BUILD_DIR)/ui/metacubexd; \
 		rm $(PKG_BUILD_DIR)/metacubexd.tgz; \
 	fi
 

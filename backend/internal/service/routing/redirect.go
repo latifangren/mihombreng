@@ -34,9 +34,20 @@ func (rs *RedirectService) Setup(conn *nftables.Conn) error {
 	return nil
 }
 
+// Cleanup deletes the redirect table. A nil conn (as SetupRouting used to
+// pass, which made this a silent no-op and let rules pile up) now creates
+// its own connection and flushes it; flush errors are returned, not
+// swallowed.
 func (rs *RedirectService) Cleanup(conn *nftables.Conn) error {
-	if conn != nil {
-		rs.deleteRules(conn)
+	if conn == nil {
+		own, err := nftables.New()
+		if err != nil {
+			return fmt.Errorf("nftables connection: %w", err)
+		}
+		conn = own
+	}
+	if err := rs.deleteRules(conn); err != nil {
+		return err
 	}
 	logger.Info("REDIRECT cleanup successful")
 	return nil
@@ -139,11 +150,6 @@ func (rs *RedirectService) addOutputRules(table *nftables.Table, chain *nftables
 	})
 }
 
-func (rs *RedirectService) deleteRules(conn *nftables.Conn) {
-	table := &nftables.Table{
-		Family: nftables.TableFamilyINet,
-		Name:   "mihombreng_redirect",
-	}
-	conn.DelTable(table)
-	conn.Flush()
+func (rs *RedirectService) deleteRules(conn *nftables.Conn) error {
+	return deleteOwnTable(conn, "mihombreng_redirect")
 }

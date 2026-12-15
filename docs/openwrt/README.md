@@ -17,9 +17,13 @@ This directory contains the complete plan for OpenWrt support, including:
 # Build for OpenWrt
 make openwrt-build ARCH=aarch64
 
-# Install on OpenWrt 24.10
+# Install on OpenWrt <= 24.10 (.ipk / opkg)
 opkg install mihombreng_*.ipk
 opkg install luci-app-mihombreng_*.ipk
+
+# Install on OpenWrt 25.12 (.apk / apk; no opkg on 25.12)
+apk add --allow-untrusted mihombreng-*.apk
+apk add --allow-untrusted luci-app-mihombreng-*.apk
 ```
 
 ## Current CI Model

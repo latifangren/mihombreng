@@ -163,10 +163,8 @@ func (h *RemoteTargetHandler) UploadToRemote(c *gin.Context) {
 		return
 	}
 
-	// Find the backup file locally
-	backupDir := h.service.GetBackupDir()
-	backupPath := filepath.Join(backupDir, filename)
-	if _, err := os.Stat(backupPath); err != nil {
+	backupPath, err := h.service.GetBackupPath(filename)
+	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "backup file not found locally"})
 		return
 	}

@@ -66,20 +66,25 @@ export function createLogStream(
   onOpen?: () => void,
   onClose?: () => void
 ): { close: () => void } {
-  const token = localStorage.getItem("mihombreng_auth_token");
-  let finalEndpoint = endpoint;
-  if (token) {
-    const separator = endpoint.includes("?") ? "&" : "?";
-    finalEndpoint = `${endpoint}${separator}token=${encodeURIComponent(token)}`;
-  }
-
+  const credential = localStorage.getItem("mihombreng_auth_token");
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const host = window.location.host;
-  const url = `${proto}//${host}${finalEndpoint}`;
-  
+  const url = `${proto}//${host}${endpoint}`;
+
+  // Credential travels as a WebSocket subprotocol (marker +
+  // base64url value), never in the URL query string.
   let ws: WebSocket;
-  if (token) {
-    ws = new WebSocket(url, [token]); // Also send token as subprotocol in case of proxy issues
+  if (credential) {
+    const bytes = new TextEncoder().encode(credential);
+    let binary = "";
+    bytes.forEach((b) => {
+      binary += String.fromCharCode(b);
+    });
+    const encoded = btoa(binary)
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    ws = new WebSocket(url, ["mihombreng-auth", encoded]);
   } else {
     ws = new WebSocket(url);
   }

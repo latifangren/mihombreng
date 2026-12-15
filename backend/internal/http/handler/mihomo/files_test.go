@@ -20,16 +20,18 @@ func (m *MockMihomoService) Start() error                                       
 func (m *MockMihomoService) Stop(saveState bool) error                               { return nil }
 func (m *MockMihomoService) Restart() error                                          { return nil }
 func (m *MockMihomoService) RestartWithPreviousRouting(r config.RoutingConfig) error { return nil }
-func (m *MockMihomoService) RestoreState() error                                    { return nil }
+func (m *MockMihomoService) RestoreState() error                                     { return nil }
 func (m *MockMihomoService) GetAppConfig() *config.MihomoConfig                      { return nil }
-func (m *MockMihomoService) UpdateAppConfig(c *config.MihomoConfig) error             { return nil }
+func (m *MockMihomoService) UpdateAppConfig(c *config.MihomoConfig) error            { return nil }
 func (m *MockMihomoService) GetStatus() string                                       { return "stopped" }
 func (m *MockMihomoService) GetUptime() int64                                        { return 0 }
 func (m *MockMihomoService) GetLogs(lines int) ([]string, error)                     { return nil, nil }
 func (m *MockMihomoService) ClearLogs() error                                        { return nil }
-func (m *MockMihomoService) ValidateRouting(r config.RoutingConfig) (bool, []string) { return true, nil }
-func (m *MockMihomoService) GetRoutingHealth() (bool, string, int64)                 { return true, "", 0 }
-func (m *MockMihomoService) GetDetailedHealth() map[string]interface{}               { return nil }
+func (m *MockMihomoService) ValidateRouting(r config.RoutingConfig) (bool, []string) {
+	return true, nil
+}
+func (m *MockMihomoService) GetRoutingHealth() (bool, string, int64)   { return true, "", 0 }
+func (m *MockMihomoService) GetDetailedHealth() map[string]interface{} { return nil }
 
 func TestGetFiles(t *testing.T) {
 	gin.SetMode(gin.TestMode)

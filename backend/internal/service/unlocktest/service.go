@@ -53,7 +53,7 @@ func (s *Service) GetTargets() []config.UnlockTestTargetConfig {
 func (s *Service) RunAll(ctx context.Context) ([]UnlockResult, error) {
 	targets := s.GetTargets()
 	results := make([]UnlockResult, len(targets))
-	
+
 	var wg sync.WaitGroup
 	for i, t := range targets {
 		wg.Add(1)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"mihombreng/pkg/apperror"
 	"mihombreng/pkg/config"
 	"mihombreng/pkg/logger"
+	"mihombreng/pkg/ssrfguard"
 
 	"github.com/gin-gonic/gin"
 )
@@ -105,18 +107,53 @@ func decodeGeoIPResponse(resp *http.Response) (GeoIPResponse, error) {
 // @Produce json
 // @Success 200 {object} map[string]interface{}
 // @Router /app/config [get]
+func maskSecret(v string) string {
+	if v == "" {
+		return ""
+	}
+	return config.MaskedSecret
+}
+
+// maskedConfigDTO copies config for the wire with every secret masked.
+// Field shape is identical to the stored config; sending the mask back
+// on PUT means "unchanged".
+func (h *AppHandler) maskedConfigDTO() gin.H {
+	mihomo := config.MihomoConfig{}
+	if live := h.mihomoService.GetAppConfig(); live != nil {
+		mihomo = *live
+	} else {
+		mihomo = h.config.Mihomo
+	}
+	mihomo.APISecret = maskSecret(mihomo.APISecret)
+
+	api := h.config.API
+	api.AuthToken = maskSecret(api.AuthToken)
+
+	backup := h.config.Backup
+	if backup.Targets != nil {
+		targets := make([]config.RemoteBackupTarget, len(backup.Targets))
+		copy(targets, backup.Targets)
+		for i := range targets {
+			targets[i].Password = maskSecret(targets[i].Password)
+		}
+		backup.Targets = targets
+	}
+
+	return gin.H{
+		"version":     h.config.Version,
+		"environment": h.config.Environment,
+		"server":      h.config.Server,
+		"mihomo":      mihomo,
+		"logging":     h.config.Logging,
+		"api":         api,
+		"backup":      backup,
+	}
+}
+
 func (h *AppHandler) GetConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"data": gin.H{
-			"version":     h.config.Version,
-			"environment": h.config.Environment,
-			"server":      h.config.Server,
-			"mihomo":      h.mihomoService.GetAppConfig(),
-			"logging":     h.config.Logging,
-			"api":         h.config.API,
-			"backup":      h.config.Backup,
-		},
+		"data":    h.maskedConfigDTO(),
 	})
 }
 
@@ -147,7 +184,7 @@ func (h *AppHandler) GetIPv6(c *gin.Context) {
 }
 
 func (h *AppHandler) getIP(c *gin.Context, url, ipVersion string) {
-	client := &http.Client{}
+	client := ssrfguard.NewClient(ssrfguard.Options{Timeout: 5 * time.Second})
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -209,7 +246,7 @@ func (h *AppHandler) GetGeoIPv6(c *gin.Context) {
 }
 
 func (h *AppHandler) getGeoIP(c *gin.Context, url, ipVersion string) {
-	client := &http.Client{Timeout: 4 * time.Second}
+	client := ssrfguard.NewClient(ssrfguard.Options{Timeout: 4 * time.Second})
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -337,6 +374,11 @@ func (h *AppHandler) RecoverDiagnostics(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": "Firewall status reloaded and routing setup completed"})
 
 	case "dns":
+		// Explicit operator-triggered recovery only. Note: on setups where
+		// dnsmasq is not the primary resolver (e.g. AdGuard Home in front,
+		// dnsmasq shifted to another port for .lan/DHCP), restarting dnsmasq
+		// can briefly disrupt that chain; it does not touch AGH/Mihomo DNS.
+		logger.Warn("DNS recovery: restarting dnsmasq at operator request")
 		var err error
 		if _, statErr := os.Stat("/etc/init.d/dnsmasq"); statErr == nil {
 			cmd := exec.Command("/etc/init.d/dnsmasq", "restart")
@@ -390,7 +432,7 @@ func (h *AppHandler) checkTCPReachability(id, label, host string) DiagnosticsChe
 }
 
 func (h *AppHandler) checkOutboundGeo(id, label, target string) DiagnosticsCheck {
-	client := &http.Client{Timeout: 4 * time.Second}
+	client := ssrfguard.NewClient(ssrfguard.Options{Timeout: 4 * time.Second})
 	req, err := http.NewRequest("GET", target, nil)
 	if err != nil {
 		return DiagnosticsCheck{ID: id, Label: label, Category: "network", Severity: "warning", Summary: "Outbound geo lookup failed", Details: err.Error(), Action: "Verify server outbound internet access"}
@@ -458,7 +500,7 @@ type GitHubRelease struct {
 // @Failure 502 {object} map[string]interface{}
 // @Router /app/check-update [get]
 func (h *AppHandler) CheckUpdate(c *gin.Context) {
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := ssrfguard.NewClient(ssrfguard.Options{Timeout: 8 * time.Second})
 
 	req, err := http.NewRequest("GET", "https://api.github.com/repos/latifangren/mihombreng/releases/latest", nil)
 	if err != nil {
@@ -515,7 +557,7 @@ func (h *AppHandler) CheckUpdate(c *gin.Context) {
 			"changelog":       release.Body,
 			"published_at":    release.PublishedAt,
 			"backup_warning":  "Before upgrading, it is strongly recommended to create a manual backup from Backup & Sync to protect your configuration files. Upgrades may overwrite defaults and custom provider files.",
-			"upgrade_hint":    "Use your system package manager to upgrade (opkg on OpenWrt, apt/dpkg on Debian/Ubuntu). Do not overwrite config files manually; let the package manager handle file conflicts safely.",
+			"upgrade_hint":    "Use your system package manager to upgrade: apk on OpenWrt 25.12+ (apk add --upgrade ./mihombreng.apk), opkg on OpenWrt <= 24.10 (opkg install ./mihombreng.ipk), apt/dpkg on Debian/Ubuntu. Do not overwrite config files manually; let the package manager handle file conflicts safely.",
 		},
 	})
 }
@@ -614,8 +656,15 @@ func (h *AppHandler) UpdateConfig(c *gin.Context) {
 		Server  *config.ServerConfig  `json:"server"`
 		Mihomo  *config.MihomoConfig  `json:"mihomo"`
 		Logging *config.LoggingConfig `json:"logging"`
-		API     *config.APIConfig     `json:"api"`
-		Backup  *config.BackupConfig  `json:"backup"`
+		API     *struct {
+			RateLimit         int               `json:"rate_limit"`
+			Timeout           int               `json:"timeout"`
+			EnableSwagger     bool              `json:"enable_swagger"`
+			AuthToken         string            `json:"auth_token"`
+			AllowPrivateFetch *bool             `json:"allow_private_fetch"`
+			CORS              config.CORSConfig `json:"cors"`
+		} `json:"api"`
+		Backup *config.BackupConfig `json:"backup"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -626,6 +675,28 @@ func (h *AppHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 
+	// Validate executable / directory paths before mutating anything:
+	// core_path is executed as root by Start, so it must be an absolute
+	// path to an existing executable file.
+	if req.Mihomo != nil {
+		// Both modes empty means the client did not send routing; keep current.
+		if req.Mihomo.Routing.TCP == "" && req.Mihomo.Routing.UDP == "" {
+			req.Mihomo.Routing, _ = h.config.Mihomo.Routing.Normalized()
+		}
+		if issues := config.ValidateRoutingModes(req.Mihomo.Routing); len(issues) > 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": strings.Join(issues, "; ")})
+			return
+		}
+		if err := validateMihomoPaths(req.Mihomo); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
+			return
+		}
+		// Masked or empty secret means "keep current".
+		if req.Mihomo.APISecret == "" || req.Mihomo.APISecret == config.MaskedSecret {
+			req.Mihomo.APISecret = h.config.Mihomo.APISecret
+		}
+	}
+
 	needsRestart := false
 	previousRouting := h.config.Mihomo.Routing
 
@@ -634,8 +705,7 @@ func (h *AppHandler) UpdateConfig(c *gin.Context) {
 	}
 
 	if req.Mihomo != nil {
-		needsRestart = h.mihomoService.GetStatus() == "running" && (
-			h.config.Mihomo.CorePath != req.Mihomo.CorePath ||
+		needsRestart = h.mihomoService.GetStatus() == "running" && (h.config.Mihomo.CorePath != req.Mihomo.CorePath ||
 			h.config.Mihomo.ConfigPath != req.Mihomo.ConfigPath ||
 			h.config.Mihomo.WorkingDir != req.Mihomo.WorkingDir ||
 			h.config.Mihomo.Routing.TCP != req.Mihomo.Routing.TCP ||
@@ -678,7 +748,15 @@ func (h *AppHandler) UpdateConfig(c *gin.Context) {
 		h.config.API.RateLimit = req.API.RateLimit
 		h.config.API.Timeout = req.API.Timeout
 		h.config.API.EnableSwagger = req.API.EnableSwagger
-		h.config.API.AuthToken = req.API.AuthToken
+		// Masked or empty credential means "keep current"; clearing it
+		// via the API would either lock the operator out or (previously)
+		// disable authentication entirely.
+		if req.API.AuthToken != "" && req.API.AuthToken != config.MaskedSecret {
+			h.config.API.AuthToken = req.API.AuthToken
+		}
+		if req.API.AllowPrivateFetch != nil {
+			h.config.API.AllowPrivateFetch = *req.API.AllowPrivateFetch
+		}
 		// DO NOT copy CORS over directly as it causes erasure of CORS config object from disk
 	}
 
@@ -692,6 +770,20 @@ func (h *AppHandler) UpdateConfig(c *gin.Context) {
 		}
 		if req.Backup.BackupDir != "" {
 			h.config.Backup.BackupDir = req.Backup.BackupDir
+		}
+		if req.Backup.Targets != nil {
+			existing := make(map[string]string, len(h.config.Backup.Targets))
+			for _, t := range h.config.Backup.Targets {
+				existing[t.Name] = t.Password
+			}
+			targets := make([]config.RemoteBackupTarget, len(req.Backup.Targets))
+			copy(targets, req.Backup.Targets)
+			for i := range targets {
+				if targets[i].Password == "" || targets[i].Password == config.MaskedSecret {
+					targets[i].Password = existing[targets[i].Name]
+				}
+			}
+			h.config.Backup.Targets = targets
 		}
 	}
 
@@ -722,4 +814,25 @@ func (h *AppHandler) UpdateConfig(c *gin.Context) {
 		"success": true,
 		"message": "Configuration updated successfully. Restart application to apply logging changes.",
 	})
+}
+
+func validateMihomoPaths(m *config.MihomoConfig) error {
+	corePath := strings.TrimSpace(m.CorePath)
+	if corePath == "" || !filepath.IsAbs(corePath) {
+		return fmt.Errorf("mihomo.core_path must be an absolute path")
+	}
+	info, err := os.Stat(corePath)
+	if err != nil {
+		return fmt.Errorf("mihomo.core_path does not exist: %s", corePath)
+	}
+	if info.IsDir() || info.Mode()&0111 == 0 {
+		return fmt.Errorf("mihomo.core_path is not an executable file: %s", corePath)
+	}
+	if strings.TrimSpace(m.WorkingDir) == "" || !filepath.IsAbs(m.WorkingDir) {
+		return fmt.Errorf("mihomo.working_dir must be an absolute path")
+	}
+	if strings.TrimSpace(m.ConfigPath) == "" || !filepath.IsAbs(m.ConfigPath) {
+		return fmt.Errorf("mihomo.config_path must be an absolute path")
+	}
+	return nil
 }

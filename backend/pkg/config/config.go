@@ -2,9 +2,13 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -26,6 +30,12 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
 
+	if normalized, changed := config.Mihomo.Routing.Normalized(); changed {
+		log.Printf("WARNING: legacy routing tcp=%q udp=%q migrated to single mode %q (tcp and udp must agree; redirect was removed)",
+			config.Mihomo.Routing.TCP, config.Mihomo.Routing.UDP, normalized.TCP)
+		config.Mihomo.Routing = normalized
+	}
+
 	if config.Mihomo.ConfigPath != "" {
 		apiURL, secret, err := ParseMihomoConfig(config.Mihomo.ConfigPath)
 		if err == nil {
@@ -34,7 +44,31 @@ func Load(path string) (*Config, error) {
 		}
 	}
 
+	if strings.TrimSpace(config.API.AuthToken) == "" {
+		tok, err := GenerateAuthToken()
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate auth token: %w", err)
+		}
+		config.API.AuthToken = tok
+		if err := config.Save(path); err != nil {
+			return nil, fmt.Errorf("failed to save config with generated auth token: %w", err)
+		}
+		log.Printf("Generated a random API auth token (shown once): %s -- saved to %s (0600)", tok, path)
+	} else {
+		// Tighten permissions on configs created by older versions.
+		_ = os.Chmod(path, 0600)
+	}
+
 	return config, nil
+}
+
+// GenerateAuthToken returns 32 random bytes hex-encoded.
+func GenerateAuthToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 func (c *Config) Save(path string) error {
@@ -49,7 +83,11 @@ func (c *Config) Save(path string) error {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 
-	err = os.WriteFile(path, data, 0644)
+	err = os.WriteFile(path, data, 0600)
+	if err == nil {
+		// WriteFile does not change the mode of an existing file.
+		err = os.Chmod(path, 0600)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
@@ -93,6 +131,8 @@ func createDefaultConfig(path string) (*Config, error) {
 				ScheduleTime:     "04:00",
 			},
 			Routing: RoutingConfig{
+				TCP:        RoutingModeTUN,
+				UDP:        RoutingModeTUN,
 				TunDevice:  "Meta",
 				BypassMACs: make([]string, 0),
 				BypassIPs:  make([]string, 0),
@@ -107,16 +147,23 @@ func createDefaultConfig(path string) (*Config, error) {
 			MaxAge:     28,
 		},
 		API: APIConfig{
-			RateLimit:     100,
+			RateLimit:     600, // requests per minute per IP
 			Timeout:       30,
-			EnableSwagger: true,
+			EnableSwagger: false,
 		},
 	}
 
-	err := config.Save(path)
+	tok, err := GenerateAuthToken()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate auth token: %w", err)
+	}
+	config.API.AuthToken = tok
+
+	err = config.Save(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save default config: %w", err)
 	}
+	log.Printf("Created default config at %s with a random API auth token (shown once): %s", path, tok)
 
 	return config, nil
 }

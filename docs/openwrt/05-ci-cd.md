@@ -257,8 +257,8 @@ opkg install luci-app-mihombreng_*.ipk
 scp output/*.apk root@openwrt:/tmp/
 ssh root@openwrt
 cd /tmp
-apk add mihombreng-*.apk
-apk add luci-app-mihombreng-*.apk
+apk add --allow-untrusted mihombreng-*.apk
+apk add --allow-untrusted luci-app-mihombreng-*.apk
 /etc/init.d/mihombreng enable
 /etc/init.d/mihombreng start
 ```

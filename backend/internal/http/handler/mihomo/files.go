@@ -17,6 +17,8 @@ import (
 	"mihombreng/internal/domain"
 	"mihombreng/pkg/config"
 	"mihombreng/pkg/logger"
+	"mihombreng/pkg/safepath"
+	"mihombreng/pkg/ssrfguard"
 
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
@@ -223,7 +225,10 @@ func (h *MihomoFilesHandler) CreateFile(c *gin.Context) {
 		return
 	}
 
-	err := os.WriteFile(filePath, []byte(req.Content), 0644)
+	err := os.WriteFile(filePath, []byte(req.Content), 0600)
+	if err == nil {
+		err = os.Chmod(filePath, 0600)
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -280,7 +285,10 @@ func (h *MihomoFilesHandler) UpdateFile(c *gin.Context) {
 		return
 	}
 
-	err := os.WriteFile(filePath, []byte(req.Content), 0644)
+	err := os.WriteFile(filePath, []byte(req.Content), 0600)
+	if err == nil {
+		err = os.Chmod(filePath, 0600)
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -385,8 +393,8 @@ func (h *MihomoFilesHandler) ValidateConfig(c *gin.Context) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	tmpFile := filepath.Join(tmpDir, filename)
-	if err := os.WriteFile(tmpFile, []byte(req.Content), 0644); err != nil {
+	tmpFile := filepath.Join(tmpDir, filepath.Base(filename))
+	if err := os.WriteFile(tmpFile, []byte(req.Content), 0600); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to write temp config"})
 		return
 	}
@@ -645,15 +653,18 @@ func (h *MihomoFilesHandler) UploadFile(c *gin.Context) {
 		return
 	}
 
-	dst, err := os.Create(filePath)
+	dst, err := os.OpenFile(filePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create file: " + err.Error()})
 		return
 	}
 	defer dst.Close()
 
-	if _, err = io.Copy(dst, file); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save file: " + err.Error()})
+	written, err := io.Copy(dst, io.LimitReader(file, (10<<20)+1))
+	if err != nil || written > 10<<20 {
+		_ = dst.Close()
+		_ = os.Remove(filePath)
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "uploaded file exceeds 10 MiB limit"})
 		return
 	}
 
@@ -823,23 +834,10 @@ func (h *MihomoFilesHandler) AutoFixConfig(c *gin.Context) {
 	})
 }
 
+// isPathSafe resolves symlinks in the existing prefix, so a symlinked
+// file or directory component cannot escape basePath.
 func isPathSafe(path string, basePath string) bool {
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return false
-	}
-
-	absBasePath, err := filepath.Abs(basePath)
-	if err != nil {
-		return false
-	}
-
-	relPath, err := filepath.Rel(absBasePath, absPath)
-	if err != nil {
-		return false
-	}
-
-	return !filepath.IsAbs(relPath) && !strings.HasPrefix(relPath, "..")
+	return safepath.IsWithin(basePath, path)
 }
 
 type SyncProviderRequest struct {
@@ -868,7 +866,12 @@ func (h *MihomoFilesHandler) SyncProvider(c *gin.Context) {
 		return
 	}
 
-	filePath := filepath.Join(h.appConfig.Mihomo.WorkingDir, req.Dir, req.Filename)
+	providerDir := filepath.Join(h.appConfig.Mihomo.WorkingDir, req.Dir)
+	filePath, err := safepath.SafeJoin(providerDir, req.Filename)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid provider filename"})
+		return
+	}
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "provider file not found: " + err.Error()})
@@ -888,14 +891,15 @@ func (h *MihomoFilesHandler) SyncProvider(c *gin.Context) {
 	}
 
 	subURL := fmt.Sprintf("%v", subURLVal)
-	if !strings.HasPrefix(subURL, "http://") && !strings.HasPrefix(subURL, "https://") {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid http/https provider url"})
+	opts := ssrfguard.Options{AllowPrivate: h.appConfig.API.AllowPrivateFetch, Timeout: 15 * time.Second}
+	if _, err := opts.ValidateURL(subURL); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid provider url: " + err.Error()})
 		return
 	}
 
-	logger.Infof("Syncing provider %s from URL: %s", req.Filename, subURL)
+	logger.Infof("Syncing provider %s from URL: %s", req.Filename, ssrfguard.RedactURL(subURL))
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := ssrfguard.NewClient(opts)
 	resp, err := client.Get(subURL)
 	if err != nil {
 		errStr := "download failed: " + err.Error()
@@ -916,7 +920,7 @@ func (h *MihomoFilesHandler) SyncProvider(c *gin.Context) {
 		return
 	}
 
-	bodyData, err := io.ReadAll(resp.Body)
+	bodyData, err := ssrfguard.ReadAllLimited(resp.Body, ssrfguard.MaxFetchBytes)
 	if err != nil {
 		errStr := "failed to read download response: " + err.Error()
 		providerErrorsMu.Lock()
@@ -936,17 +940,24 @@ func (h *MihomoFilesHandler) SyncProvider(c *gin.Context) {
 		return
 	}
 
-	payloadPathVal, ok := parsed["path"]
+	// The provider YAML 'path:' is attacker-influencable input: the
+	// payload must land inside the working directory, absolute or not.
 	var targetPath string
-	if ok && payloadPathVal != nil {
+	if payloadPathVal, ok := parsed["path"]; ok && payloadPathVal != nil {
 		rawPath := fmt.Sprintf("%v", payloadPathVal)
-		if filepath.IsAbs(rawPath) {
-			targetPath = rawPath
-		} else {
-			targetPath = filepath.Join(h.appConfig.Mihomo.WorkingDir, rawPath)
+		resolved, err := safepath.ResolveWithin(h.appConfig.Mihomo.WorkingDir, rawPath)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "provider path escapes working directory"})
+			return
 		}
+		targetPath = resolved
 	} else {
-		targetPath = filepath.Join(h.appConfig.Mihomo.WorkingDir, "providers", req.Filename)
+		resolved, err := safepath.SafeJoin(h.appConfig.Mihomo.WorkingDir, "providers", filepath.Base(req.Filename))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid provider filename"})
+			return
+		}
+		targetPath = resolved
 	}
 
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
@@ -954,8 +965,31 @@ func (h *MihomoFilesHandler) SyncProvider(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": errStr})
 		return
 	}
+	// Re-resolve after MkdirAll in case a component was a symlink.
+	if resolved, err := safepath.ResolveWithin(h.appConfig.Mihomo.WorkingDir, targetPath); err == nil {
+		targetPath = resolved
+	} else {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "provider path escapes working directory"})
+		return
+	}
+	// Payload may only land in a provider directory, never over the
+	// active config or app config inside the working directory.
+	inProviderDir := false
+	for _, dir := range []string{"providers", "proxy_providers", "rule_providers"} {
+		if safepath.IsWithin(filepath.Join(h.appConfig.Mihomo.WorkingDir, dir), targetPath) {
+			inProviderDir = true
+			break
+		}
+	}
+	if !inProviderDir {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "provider path must be inside a provider directory"})
+		return
+	}
+	if info, err := os.Lstat(targetPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(targetPath)
+	}
 
-	if err := os.WriteFile(targetPath, bodyData, 0644); err != nil {
+	if err := os.WriteFile(targetPath, bodyData, 0600); err != nil {
 		errStr := "failed to save payload: " + err.Error()
 		providerErrorsMu.Lock()
 		providerErrors[req.Filename] = errStr
@@ -963,6 +997,7 @@ func (h *MihomoFilesHandler) SyncProvider(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": errStr})
 		return
 	}
+	_ = os.Chmod(targetPath, 0600)
 
 	providerErrorsMu.Lock()
 	delete(providerErrors, req.Filename)

@@ -23,6 +23,10 @@ mihomo:
     tcp: tun
     udp: tun
     tun_device: ""
+    # true when AdGuard Home filters in front of Mihomo DNS
+    # (clients -> AGH :53 -> Mihomo DNS, dnsmasq moved off :53):
+    # removes tun dns-hijack and advertises DNS via DHCP option 6.
+    agh_front: false
     bypass_macs: []
     bypass_ips: []
     bypass_ip6s: []

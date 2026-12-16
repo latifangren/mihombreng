@@ -224,6 +224,25 @@ func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error
 		}
 	}
 
+	if routingConfig.AGHFront {
+		// AGH in front means dnsmasq moved off :53; clients must still
+		// be told a DNS server via DHCP option 6.
+		if err := ensureDHCPOption6(); err != nil {
+			logger.Warnf("SetupRouting: AGH-front DHCP option 6: %v", err)
+		}
+	}
+
+	if routingConfig.TCP != config.RoutingModeTUN && routingConfig.UDP != config.RoutingModeTUN {
+		// Leaving TUN mode: unregister the TUN device from the lan zone.
+		dev := routingConfig.TunDevice
+		if dev == "" {
+			dev = "Meta"
+		}
+		if err := removeTunZone(dev); err != nil {
+			logger.Warnf("SetupRouting: remove TUN device from fw4 lan zone: %v", err)
+		}
+	}
+
 	if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
 		logger.Debug("Step 2: Apply bridge sysctl loop protection")
 		applyBridgeSysctl()
@@ -286,6 +305,14 @@ func (n *NftablesService) CleanupAllRouting() error {
 	defer n.mu.Unlock()
 	restoreBridgeSysctl()
 	var errs []error
+	// Unregister the TUN device from the OpenWrt lan fw4 zone so a
+	// stopped/disabled mihombreng leaves no firewall state behind.
+	n.tunService.mu.Lock()
+	tunDev := n.tunService.tunDevice
+	n.tunService.mu.Unlock()
+	if err := removeTunZone(tunDev); err != nil {
+		errs = append(errs, fmt.Errorf("fw4 lan zone cleanup: %w", err))
+	}
 	for name, cleanup := range map[string]func(*nftables.Conn) error{
 		"tun":      n.tunService.Cleanup,
 		"tproxy":   n.tproxyService.Cleanup,
@@ -312,6 +339,17 @@ func (n *NftablesService) RoutingInvariant(routingConfig config.RoutingConfig) (
 		}
 		if _, err := netlink.LinkByName(dev); err != nil {
 			return false, fmt.Sprintf("tun-interface-missing: %s", dev), true
+		}
+		// Interface existing is not enough on OpenWrt: fw4 must accept
+		// LAN forwarding into it (the 2026-12-16 no-internet incident
+		// had a healthy interface and rejected forwarding).
+		if ok, detail, checkable := tunZoneInvariant(dev); !ok {
+			return ok, detail, checkable
+		}
+	}
+	if routingConfig.AGHFront {
+		if ok, detail, checkable := dhcpOption6Invariant(); !ok {
+			return ok, detail, checkable
 		}
 	}
 	if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
@@ -465,6 +503,9 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 			}
 		}
 		statusMap["gateway"] = gwValid
+
+		zoneOK, _, _ := tunZoneInvariant(tunDev)
+		statusMap["fw4_zone"] = zoneOK
 
 		statusMap["fakeip"] = true
 	} else if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {

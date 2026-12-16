@@ -298,3 +298,24 @@ func TestEnsureTUNEnabledForcesAutoRouteKeepsDNSHijack(t *testing.T) {
 		t.Errorf("ensureTUNDisabled wrong:\n%s", out)
 	}
 }
+
+func TestStripDNSHijackForAGHFront(t *testing.T) {
+	in := "mixed-port: 7890\ntun:\n  enable: true\n  device: Meta\n  dns-hijack:\n    - any:53\n  auto-route: true\ndns:\n  listen: 0.0.0.0:1053\n"
+	out := stripDNSHijack(in)
+	if strings.Contains(out, "dns-hijack") || strings.Contains(out, "any:53") {
+		t.Errorf("dns-hijack not stripped:\n%s", out)
+	}
+	for _, want := range []string{"device: Meta", "auto-route: true", "listen: 0.0.0.0:1053"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	// Inline form and absent tun section are handled.
+	out = stripDNSHijack("tun:\n  dns-hijack: [any:53]\n  enable: true\n")
+	if strings.Contains(out, "dns-hijack") || !strings.Contains(out, "enable: true") {
+		t.Errorf("inline dns-hijack not stripped:\n%s", out)
+	}
+	if got := stripDNSHijack("mixed-port: 7890\n"); got != "mixed-port: 7890\n" {
+		t.Errorf("no tun section must be unchanged, got %q", got)
+	}
+}

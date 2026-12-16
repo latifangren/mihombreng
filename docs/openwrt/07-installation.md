@@ -179,3 +179,27 @@ dynamically per routing mode/config and re-applies them itself (health
 invariant + the wan trigger above). A static include loaded by fw4 would
 duplicate/conflict with those backend-owned tables and could resurrect stale
 rules for a mode that is no longer active.
+
+**TUN mode + fw4 zone (automatic):** fw4's forward policy is drop, so LAN
+traffic routed into the TUN device (`Meta`) is rejected unless the device
+belongs to a zone. In TUN mode mihombreng registers the TUN device in the
+`lan` zone via UCI (`uci add_list firewall.@zone[lan].device=Meta`, commit,
+`fw4 reload`) and removes it when routing is disabled/stopped. This is
+idempotent, survives fw4 reload and reboot, and the health invariant checks
+the live `accept_to_lan` chain — a present TUN interface alone is not
+treated as healthy. No manual zone setup is needed.
+
+**AdGuard Home in front (`agh_front: true`):** when AGH filters DNS in
+front of Mihomo (clients -> AGH `:53` -> Mihomo DNS, dnsmasq moved to
+e.g. `:54`), set `mihomo.routing.agh_front: true`. Mihombreng then removes
+`tun.dns-hijack` from the core config (hijacking client DNS would bypass
+AGH) and, because dnsmasq off `:53` stops advertising a DNS server in DHCP
+leases, makes the advertisement explicit
+(`dhcp.lan.dhcp_option=6,<lan-ip>`) if missing. Default `false` leaves
+dns-hijack exactly as configured.
+
+**Install does not start the service:** the package postinst only enables
+the service on fresh install (upgrades keep the previous enable/disable
+state) and never starts it, so installing/upgrading does not take over LAN
+routing before you ask. Start it explicitly with
+`/etc/init.d/mihombreng start`.

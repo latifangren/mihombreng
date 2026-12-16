@@ -63,7 +63,7 @@ scripts/
 - Package metadata
 - LuCI-specific settings (LUCI_TITLE, LUCI_DEPENDS)
 - Package/install section (installs init script + LuCI files)
-- Package/postinst section (enables and starts service)
+- Package/postinst section (enables on fresh install only, never starts; upgrades keep prior enable/disable state)
 - Package/prerm section (stops and disables service)
 
 **Line count**: ~75 lines

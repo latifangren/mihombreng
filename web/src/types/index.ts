@@ -79,6 +79,7 @@ export interface RoutingConfig {
   UDP: string;
   TunDevice: string;
   TunStack: string;
+  AGHFront?: boolean;
   BypassMACs?: string[];
   BypassIPs?: string[];
   BypassIP6s?: string[];

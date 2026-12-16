@@ -665,8 +665,9 @@ func (s *MihomoService) waitForMihomoReady(cfg config.MihomoConfig, cmd *exec.Cm
 // adjustMihomoConfig aligns the core YAML with the selected routing mode.
 // In TUN mode Mihomo's own auto-route owns policy routing, so
 // auto-route/auto-detect-interface are forced on and mihombreng installs
-// no mark/table/fw4 rules of its own. dns-hijack is deliberately left
-// exactly as the user configured it.
+// no mark/table/fw4 rules of its own. dns-hijack is left exactly as
+// the user configured it, except in AGH-front mode where it is removed:
+// hijacking client DNS to Mihomo would bypass AdGuard Home filtering.
 func (s *MihomoService) adjustMihomoConfig(cfg config.MihomoConfig) error {
 	needTUN := cfg.Routing.TCP == config.RoutingModeTUN || cfg.Routing.UDP == config.RoutingModeTUN
 	data, err := os.ReadFile(cfg.ConfigPath)
@@ -689,6 +690,9 @@ func (s *MihomoService) adjustMihomoConfig(cfg config.MihomoConfig) error {
 		}
 	} else {
 		out = ensureTUNDisabled(out)
+	}
+	if cfg.Routing.AGHFront {
+		out = stripDNSHijack(out)
 	}
 	if out == string(data) {
 		return nil
@@ -980,4 +984,37 @@ func (s *MihomoService) maybeReapplyRouting(cfg config.MihomoConfig, detail stri
 	if err := s.nftablesService.SetupRouting(cfg.Routing); err != nil {
 		logger.Errorf("Routing re-apply failed: %v", err)
 	}
+}
+
+// stripDNSHijack removes the tun.dns-hijack key and its list items.
+func stripDNSHijack(cfgText string) string {
+	lines := strings.Split(cfgText, "\n")
+	start, end := tunSectionBounds(lines)
+	if start < 0 {
+		return cfgText
+	}
+	var out []string
+	out = append(out, lines[:start+1]...)
+	skipping := false
+	hijackIndent := -1
+	for i := start + 1; i < end; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " \t"))
+		if skipping {
+			// List items / deeper-indented lines belong to dns-hijack.
+			if trimmed == "" || indent > hijackIndent || strings.HasPrefix(trimmed, "- ") {
+				continue
+			}
+			skipping = false
+		}
+		if strings.HasPrefix(trimmed, "dns-hijack:") {
+			// Inline value (dns-hijack: [any:53]) is a single line.
+			skipping = true
+			hijackIndent = indent
+			continue
+		}
+		out = append(out, lines[i])
+	}
+	out = append(out, lines[end:]...)
+	return strings.Join(out, "\n")
 }

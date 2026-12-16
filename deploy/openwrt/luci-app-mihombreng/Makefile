@@ -57,10 +57,11 @@ endef
 
 define Package/$(PKG_NAME)/postinst
 #!/bin/sh
-[ -n "$$IPKG_INSTROOT" ] || {
-  /etc/init.d/mihombreng enable
-  /etc/init.d/mihombreng start
-}
+# Enable on fresh install only, and never start: installing must not
+# take over LAN routing (core + TUN) before the user asks. On upgrade
+# ($$PKG_UPGRADE set by opkg/apk) the previous enable/disable state is
+# respected as-is.
+[ -n "$$IPKG_INSTROOT" ] || [ -n "$$PKG_UPGRADE" ] || /etc/init.d/mihombreng enable
 endef
 
 define Package/$(PKG_NAME)/prerm

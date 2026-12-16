@@ -1,7 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mihombreng
-PKG_VERSION:=$(shell grep -m 1 '^version:' ../../../defaults/mihombreng.yaml | awk '{print $$2}' | tr -d '"')
+# Feed layout (CI) copies defaults/ next to this Makefile; repo layout has it at ../../../defaults.
+PKG_VERSION:=$(shell grep -h -m 1 '^version:' ./mihombreng.yaml ../mihombreng/mihombreng.yaml ../../../defaults/mihombreng.yaml 2>/dev/null | head -n 1 | awk '{print $$2}' | tr -d '"')
 PKG_RELEASE:=1
 
 PKG_MAINTAINER:=latifangren
@@ -86,10 +87,12 @@ define Build/Prepare
 endef
 
 define Build/Compile
-	@echo "Building frontend..."
-	cd $(PKG_BUILD_DIR)/web && \
-		npm ci && \
-		npm run build
+	@if [ -f $(PKG_BUILD_DIR)/web/dist/index.html ]; then \
+		echo "Using prebuilt frontend (web/dist)"; \
+	else \
+		echo "Building frontend..."; \
+		cd $(PKG_BUILD_DIR)/web && npm ci && npm run build; \
+	fi
 
 
 	@echo "Preparing static files..."

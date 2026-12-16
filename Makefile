@@ -29,11 +29,11 @@ BIN_ARMHF:=mihombreng-linux-armv7
 # mismatch = build gagal keras. Cara update hash: docs/openwrt/03-build-system.md
 # (unduh aset rilis resmi, sha256sum, ganti versi+hash di semua tempat pin).
 # Geo: upstream meta-rules-dat hanya punya rilis rolling 'latest' (tanpa tag
-# bertanggal), jadi pin efektifnya adalah sha256 di bawah (snapshot 2026-12-16);
-# saat upstream memperbarui data, build gagal sampai hash diperbarui sadar.
+# bertanggal), jadi dipin ke commit immutable branch 'release' (GEO_COMMIT,
+# rilis 2026-12-16) + sha256 di bawah; update = ganti commit+hash sadar.
 
 MIHOMO_VERSION:=v1.19.35
-GEO_VERSION:=latest
+GEO_COMMIT:=cb89c024b7c3158f33889bef9ca569b0ac2c0eeb
 ZASHBOARD_VERSION:=v3.30.0
 METACUBEXD_VERSION:=v1.280.2
 YACD_COMMIT:=2d67ebfab3a8cd6cda6bd938366565d457f34768
@@ -46,8 +46,8 @@ SHA256_MIPSLE_SOFTFLOAT:=3637b2b72c87cd38a5769ea01214226893e115bfd91af817f2e07f7
 SHA256_386:=139ca52dd4514cbe27e49643885005e82058e9a52ec966d71ee4bf971a901423
 SHA256_GEO_COUNTRY_MMDB:=c03dce77031b24ae3fe1aa1c2206cedf8cbbbd0b563002f6e83f71d72a8584aa
 SHA256_GEO_GEOIP_DAT:=51f2d65dc6427334235b09e1477963c087241d25f0c16bbf9da744d1f4b51013
-SHA256_GEO_GEOSITE_DAT:=39938593b6cbc7b143daf4ab057a3576fe01a77f0d7b140def3f9f96e182b1b2
-SHA256_GEO_GEOIP_METADB:=4d71e52bd50b84b0a4e53c75ae237816f35c3b769b1de6ad79221d46f6f70887
+SHA256_GEO_GEOSITE_DAT:=3f8b92242820a1a3a21c5f6f6b826bbf5164c492120d7eb4555a3e5f06f67401
+SHA256_GEO_GEOIP_METADB:=d86a5b7c669dc1563a7bae8bf34168bd01024d2ff18f919e9a416027bc8e610a
 SHA256_ZASHBOARD:=1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7
 SHA256_METACUBEXD:=feeae9a2fbd9fe63cb7ce9aafc009e4ddfc2fb51fedbb552848d827c4caec565
 SHA256_YACD:=d11fc561f7ee1fd3de107534a885bdf15d2e2c68c4620e46055f1dc72eaeb034
@@ -56,11 +56,11 @@ MIHOMO_ARCH_AMD64:=mihomo-linux-amd64-v1
 MIHOMO_ARCH_ARM64:=mihomo-linux-arm64
 MIHOMO_ARCH_ARMHF:=mihomo-linux-armv7
 
-# GeoIP / Geosite (rilis rolling 'latest', dipin sha256 di atas)
-URL_GEOIP_MMDB:=https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/country.mmdb
-URL_GEOIP_DAT:=https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/geoip.dat
-URL_GEOSITE:=https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/geosite.dat
-URL_GEOIP_META:=https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/geoip.metadb
+# GeoIP / Geosite (commit GEO_COMMIT branch release meta-rules-dat, dipin sha256)
+URL_GEOIP_MMDB:=https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$(GEO_COMMIT)/country.mmdb
+URL_GEOIP_DAT:=https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$(GEO_COMMIT)/geoip.dat
+URL_GEOSITE:=https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$(GEO_COMMIT)/geosite.dat
+URL_GEOIP_META:=https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$(GEO_COMMIT)/geoip.metadb
 URL_ZASHBOARD:=https://github.com/Zephyruso/zashboard/releases/download/$(ZASHBOARD_VERSION)/dist.zip
 URL_METACUBEXD:=https://github.com/MetaCubeX/metacubexd/releases/download/$(METACUBEXD_VERSION)/compressed-dist.tgz
 URL_YACD:=https://github.com/MetaCubeX/Yacd-meta/archive/$(YACD_COMMIT).zip

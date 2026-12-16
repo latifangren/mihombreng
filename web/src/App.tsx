@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
 import { Shell } from "@/components/layout/shell";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { AuthTokenPrompt } from "@/components/auth-token-prompt";
 import { Skeleton } from "@/components/ui/skeleton";
 
 const DashboardPage = lazy(() => import("@/app/page"));
@@ -40,6 +41,7 @@ const E = ({ children }: { children: React.ReactNode }) => (
 export default function App() {
   return (
     <BrowserRouter>
+      <AuthTokenPrompt />
       <Toaster
         position="bottom-right"
         toastOptions={{

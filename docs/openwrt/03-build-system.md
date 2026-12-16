@@ -253,9 +253,16 @@ Current pins (2026-12-16): Mihomo `v1.19.35`, Zashboard `v3.30.0`,
 MetaCubeXD `v1.280.2`, Yacd at gh-pages commit
 `2d67ebfab3a8cd6cda6bd938366565d457f34768`. Geo data
 (`MetaCubeX/meta-rules-dat`) only publishes a rolling `latest` release with
-no dated tags, so the effective pin is the sha256 of the downloaded files;
-when upstream refreshes geo data the build fails until the hashes are
-deliberately updated. Hashes were computed from the official GitHub release
+no dated tags, so it is pinned to an immutable commit of upstream's
+`release` branch (`GEO_COMMIT=cb89c024b7c3158f33889bef9ca569b0ac2c0eeb`,
+released 2026-12-16) fetched via raw.githubusercontent.com, plus sha256.
+To update geo: take the new `release` branch head
+(`git ls-remote https://github.com/MetaCubeX/meta-rules-dat.git release`),
+download the four files at that commit, and update `GEO_COMMIT` + hashes in
+all pin locations. Verification is fail-hard in every build path
+(`&&` chaining in the OpenWrt package Makefile/Dockerfile, separate recipe
+lines in the root Makefile, `set -e` in the script): a hash mismatch fails
+the build before unpacking. Hashes were computed from the official GitHub
 assets (Zashboard's also matches the digest published by the GitHub API).
 
 ### Updating a pin

@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pinned build assets**: Mihomo core bumped to `v1.19.35`; core, geo data, Zashboard (`v3.30.0`), MetaCubeXD (`v1.280.2`) and Yacd (pinned commit) downloads are version- + sha256-pinned and verified before unpacking in the root Makefile, OpenWrt script/package, and Dockerfile. Geo data's rolling `latest` release is pinned by hash. See `docs/openwrt/03-build-system.md` for the update procedure.
 
 ### Fixed
+- **Auth token prompt**: the WebUI now asks for the API auth token when the backend returns 401 (fresh installs generate one on first run), stores it in `localStorage`, and retries; a rejected token prompts again. Previously the UI only read a stored token that nothing ever set, leaving fresh installs stuck on "unauthorized / SYSTEM OFFLINE".
 - **OpenWrt procd triggers**: parameterized respawn (`3600 5 5`), `wan` interface-up trigger with 15s debounce re-applies routing after reconnect/fw4 reload, and the dead UCI reload trigger (config is YAML) was removed.
 - **OpenWrt 25.12 docs**: README/install docs now distinguish `.ipk`/`opkg` (<= 24.10) from `.apk`/`apk add --allow-untrusted` (25.12).
 - **Local SDK builds**: OpenWrt `Build/Prepare` source root is overridable via `MIHOMOMBRENG_SRC_DIR` (default `/feed` for gh-action-sdk) instead of a hardcoded absolute path.

@@ -1,5 +1,7 @@
 import type { ApiResponse, MihomoStatus, AppConfig, AppUpdateCheck, DashboardInfo, ParseResponse, DnsLookupResponse, BackupEntry, BackupStatus, DiagnosticsResponse, ConfigValidationResult, ConfigAutoFixResult, SubscriptionProfile, SubscriptionProfileInput, TrafficMetrics, ConnectionsListResponse, RemoteBackupTarget, RemoteSyncStatus, UnlockTestTarget, UnlockTestResult, ServerConfig, MihomoConfig, RoutingConfig, APIConfig, LoggingConfig, BackupConfig, AutoRestartSettings } from "@/types";
 
+import { authedFetch } from "./auth";
+
 const API = "";
 
 class ApiError extends Error {
@@ -384,19 +386,12 @@ async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit
 ): Promise<ApiResponse<T>> {
-  const token = localStorage.getItem("mihombreng_auth_token");
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(options?.headers as Record<string, string> || {}),
-  };
-  
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
-
-  const res = await fetch(`${API}${endpoint}`, {
+  const res = await authedFetch(`${API}${endpoint}`, {
     ...options,
-    headers,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options?.headers as Record<string, string> || {}),
+    },
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -564,14 +559,9 @@ export const mihomoApi = {
   async _uploadFile(dir: string, file: File): Promise<void> {
     const formData = new FormData();
     formData.append("file", file);
-    const token = localStorage.getItem("mihombreng_auth_token");
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    
-    const res = await fetch(`/api/v1/mihomo/${dir}/upload`, {
+    const res = await authedFetch(`/api/v1/mihomo/${dir}/upload`, {
       method: "POST",
       body: formData,
-      headers,
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
@@ -587,11 +577,7 @@ export const mihomoApi = {
   },
 
   async _downloadFile(dir: string, filename: string): Promise<void> {
-    const token = localStorage.getItem("mihombreng_auth_token");
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    
-    const res = await fetch(`/api/v1/mihomo/${dir}/${filename}/download`, { headers });
+    const res = await authedFetch(`/api/v1/mihomo/${dir}/${filename}/download`);
     if (!res.ok) throw new ApiError(res.status, `HTTP ${res.status}`);
     const blob = await res.blob();
     const url = window.URL.createObjectURL(blob);
@@ -699,11 +685,7 @@ export const configApi = {
     });
   },
   async getDiagnostics(): Promise<DiagnosticsResponse> {
-    const token = localStorage.getItem("mihombreng_auth_token");
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    
-    const res = await fetch(`${API}/api/v1/app/diagnostics`, { headers });
+    const res = await authedFetch(`${API}/api/v1/app/diagnostics`);
     if (!res.ok) throw new ApiError(res.status, `HTTP ${res.status}`);
     return res.json();
   },
@@ -738,11 +720,7 @@ export const backupApi = {
     return r.data;
   },
   async download(filename: string): Promise<void> {
-    const token = localStorage.getItem("mihombreng_auth_token");
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-
-    const res = await fetch(`${API}/api/v1/backup/download/${encodeURIComponent(filename)}`, { headers });
+    const res = await authedFetch(`${API}/api/v1/backup/download/${encodeURIComponent(filename)}`);
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       throw new ApiError(res.status, body.error || `HTTP ${res.status}`);
@@ -761,14 +739,9 @@ export const backupApi = {
   async restore(file: File): Promise<void> {
     const formData = new FormData();
     formData.append("backup", file);
-    const token = localStorage.getItem("mihombreng_auth_token");
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-
-    const res = await fetch(`${API}/api/v1/backup/restore`, {
+    const res = await authedFetch(`${API}/api/v1/backup/restore`, {
       method: "POST",
       body: formData,
-      headers,
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
@@ -776,13 +749,8 @@ export const backupApi = {
     }
   },
   async restoreFromHistory(filename: string): Promise<void> {
-    const token = localStorage.getItem("mihombreng_auth_token");
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-
-    const res = await fetch(`${API}/api/v1/backup/restore/${encodeURIComponent(filename)}`, {
+    const res = await authedFetch(`${API}/api/v1/backup/restore/${encodeURIComponent(filename)}`, {
       method: "POST",
-      headers,
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
@@ -790,13 +758,8 @@ export const backupApi = {
     }
   },
   async remove(filename: string): Promise<void> {
-    const token = localStorage.getItem("mihombreng_auth_token");
-    const headers: Record<string, string> = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-
-    const res = await fetch(`${API}/api/v1/backup/${encodeURIComponent(filename)}`, {
+    const res = await authedFetch(`${API}/api/v1/backup/${encodeURIComponent(filename)}`, {
       method: "DELETE",
-      headers,
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
@@ -868,19 +831,12 @@ export const unlockTestApi = {
 };
 
 async function fetchRawJson<T>(endpoint: string, options?: RequestInit): Promise<T> {
-  const token = localStorage.getItem("mihombreng_auth_token");
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(options?.headers as Record<string, string> || {}),
-  };
-  
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
-
-  const res = await fetch(`${API}${endpoint}`, {
+  const res = await authedFetch(`${API}${endpoint}`, {
     ...options,
-    headers,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options?.headers as Record<string, string> || {}),
+    },
   });
 
   const body = await res.json().catch(() => ({}));

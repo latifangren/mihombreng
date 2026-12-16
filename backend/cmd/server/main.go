@@ -88,11 +88,12 @@ func main() {
 	app.RedirectFixedPath = false
 
 	nftablesService := routing.NewNftablesService()
-	logger.Info("Executing pre-startup routing cleanup...")
-	if err := nftablesService.CleanupAllRouting(); err != nil {
-		logger.Debugf("Pre-startup routing cleanup warning: %v (expected if not on a Linux system with nftables)", err)
-	}
-
+	// No unconditional pre-startup routing cleanup: if a verified core
+	// survived the previous controller, stripping its routing here and
+	// then "adopting" it in RestoreState left it running without routing
+	// (audit 2026-12-16 temuan 5). RestoreState owns the decision: clean
+	// restart with re-applied routing when AutoStart is on, leave the
+	// orphan untouched when it is off.
 	mihomoService := service.NewMihomoService(cfg, configPath, nftablesService)
 	subscriptionService := subscription.NewService(cfg.Mihomo.WorkingDir)
 	subscriptionService.StartScheduler(context.Background())
@@ -148,6 +149,13 @@ func main() {
 	server := &http.Server{
 		Addr:    address,
 		Handler: app,
+		// Slowloris guard on header reads + idle keep-alives. No
+		// ReadTimeout/WriteTimeout: log/traffic streams are long-lived
+		// SSE responses and backup uploads can be large on slow LANs;
+		// per-request limits belong in handlers/middleware.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {
@@ -169,9 +177,15 @@ func main() {
 		}
 	}
 
-	log.Println("Executing final routing cleanup on shutdown...")
-	if err := nftablesService.CleanupAllRouting(); err != nil {
-		log.Printf("Final routing cleanup warning: %v (expected if not on a Linux system with nftables)", err)
+	// Stop above already cleaned routing; only repeat it when the core is
+	// really dead, never strip routing from a still-running core.
+	if mihomoService.GetStatus() != "running" {
+		log.Println("Executing final routing cleanup on shutdown...")
+		if err := nftablesService.CleanupAllRouting(); err != nil {
+			log.Printf("Final routing cleanup warning: %v (expected if not on a Linux system with nftables)", err)
+		}
+	} else {
+		log.Println("Mihomo still running after stop attempt; leaving its routing in place")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

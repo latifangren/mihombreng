@@ -116,11 +116,18 @@ curl http://127.0.0.1:7777/api/v1/mihomo/status
 
 ### OpenWrt Installation
 
-Packaged `.ipk` files can be securely transferred and installed on your router:
+OpenWrt <= 24.10 uses `.ipk` packages via `opkg`; OpenWrt 25.12 uses `.apk`
+packages via `apk` (there is no `opkg` on 25.12). Transfer and install the
+package matching your firmware:
 
 ```bash
-scp mihombreng_*.ipk root@openwrt:/tmp/
-ssh root@openwrt "opkg install /tmp/mihombreng_*.ipk"
+# OpenWrt <= 24.10 (.ipk / opkg)
+scp mihombreng_*.ipk luci-app-mihombreng_*.ipk root@openwrt:/tmp/
+ssh root@openwrt "opkg install /tmp/mihombreng_*.ipk /tmp/luci-app-mihombreng_*.ipk"
+
+# OpenWrt 25.12 (.apk / apk; --allow-untrusted for locally built packages)
+scp mihombreng-*.apk luci-app-mihombreng-*.apk root@openwrt:/tmp/
+ssh root@openwrt "apk add --allow-untrusted /tmp/mihombreng-*.apk /tmp/luci-app-mihombreng-*.apk"
 ```
 
 For complete installation steps, troubleshooting tips, and packaging procedures, see the [docs/04-installation.md](docs/04-installation.md) guide.
@@ -170,7 +177,7 @@ Explore the detailed architecture and components of the Mihombreng controller:
 
 | Layer | Choice |
 |---|---|
-| **Backend API** | Go 1.24, Gin HTTP Router, Zerolog Structured Logs, Go-YAML |
+| **Backend API** | Go 1.25, Gin HTTP Router, Zerolog Structured Logs, Go-YAML |
 | **Frontend UI** | React 19, Vite 7 (TSX), Tailwind CSS v4, Lucide Icons, Monaco Editor |
 | **Proxy Core** | Mihomo (Clash Meta) Core Process Integration |
 | **Deployment Platforms** | OpenWrt SDK (procd, nftables), Linux target platforms (systemd) |

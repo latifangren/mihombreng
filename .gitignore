@@ -19,6 +19,13 @@ Desktop.ini
 # ── Go ─────────────────────────────────────────────────────
 backend/bin/
 backend/internal/ui/dist/
+# Binary hasil build lokal jangan ter-commit (pernah 44 MB di backend/server)
+/backend/server
+/backend/mihombreng
+backend/build_errors.txt
+*.test
+mihombreng-linux-*
+mihomo-linux-*.gz
 
 # ── Node / Frontend ────────────────────────────────────────
 web/node_modules/

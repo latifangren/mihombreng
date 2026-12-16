@@ -1,14 +1,14 @@
 package config
 
 type Config struct {
-	Version    string           `yaml:"version" json:"version"`
-	Environment string          `yaml:"environment" json:"environment"`
-	Server     ServerConfig     `yaml:"server" json:"server"`
-	Mihomo     MihomoConfig     `yaml:"mihomo" json:"mihomo"`
-	Logging    LoggingConfig    `yaml:"logging" json:"logging"`
-	API        APIConfig        `yaml:"api" json:"api"`
-	Backup     BackupConfig     `yaml:"backup" json:"backup"`
-	UnlockTest UnlockTestConfig `yaml:"unlock_test" json:"unlock_test"`
+	Version     string           `yaml:"version" json:"version"`
+	Environment string           `yaml:"environment" json:"environment"`
+	Server      ServerConfig     `yaml:"server" json:"server"`
+	Mihomo      MihomoConfig     `yaml:"mihomo" json:"mihomo"`
+	Logging     LoggingConfig    `yaml:"logging" json:"logging"`
+	API         APIConfig        `yaml:"api" json:"api"`
+	Backup      BackupConfig     `yaml:"backup" json:"backup"`
+	UnlockTest  UnlockTestConfig `yaml:"unlock_test" json:"unlock_test"`
 }
 
 type ServerConfig struct {
@@ -27,13 +27,13 @@ const (
 )
 
 type RoutingConfig struct {
-	TCP            RoutingMode `yaml:"tcp" json:"tcp"`
-	UDP            RoutingMode `yaml:"udp" json:"udp"`
-	TunDevice      string      `yaml:"tun_device" json:"tun_device"`
-	TunStack       string      `yaml:"tun_stack" json:"tun_stack"`
-	BypassMACs     []string    `yaml:"bypass_macs" json:"bypass_macs"`
-	BypassIPs      []string    `yaml:"bypass_ips" json:"bypass_ips"`
-	BypassIP6s     []string    `yaml:"bypass_ip6s" json:"bypass_ip6s"`
+	TCP        RoutingMode `yaml:"tcp" json:"tcp"`
+	UDP        RoutingMode `yaml:"udp" json:"udp"`
+	TunDevice  string      `yaml:"tun_device" json:"tun_device"`
+	TunStack   string      `yaml:"tun_stack" json:"tun_stack"`
+	BypassMACs []string    `yaml:"bypass_macs" json:"bypass_macs"`
+	BypassIPs  []string    `yaml:"bypass_ips" json:"bypass_ips"`
+	BypassIP6s []string    `yaml:"bypass_ip6s" json:"bypass_ip6s"`
 }
 
 type AutoRestartSettings struct {
@@ -67,12 +67,17 @@ type LoggingConfig struct {
 	MaxAge     int    `yaml:"max_age" json:"max_age"`
 }
 
+// MaskedSecret is returned instead of real secrets by config DTOs.
+// Sending it back on update means "keep the current value".
+const MaskedSecret = "********"
+
 type APIConfig struct {
-	RateLimit     int        `yaml:"rate_limit" json:"rate_limit"`
-	Timeout       int        `yaml:"timeout" json:"timeout"`
-	EnableSwagger bool       `yaml:"enable_swagger" json:"enable_swagger"`
-	AuthToken     string     `yaml:"auth_token" json:"auth_token"`
-	CORS          CORSConfig `yaml:"cors" json:"cors"`
+	RateLimit         int        `yaml:"rate_limit" json:"rate_limit"`
+	Timeout           int        `yaml:"timeout" json:"timeout"`
+	EnableSwagger     bool       `yaml:"enable_swagger" json:"enable_swagger"`
+	AuthToken         string     `yaml:"auth_token" json:"auth_token"`
+	AllowPrivateFetch bool       `yaml:"allow_private_fetch" json:"allow_private_fetch"`
+	CORS              CORSConfig `yaml:"cors" json:"cors"`
 }
 
 type CORSConfig struct {

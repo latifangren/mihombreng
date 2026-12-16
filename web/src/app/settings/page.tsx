@@ -35,6 +35,7 @@ import type {
   BackupConfig,
 } from "@/types";
 import toast from "react-hot-toast";
+import { ROUTING_MODES, routingModeOf, type RoutingMode } from "@/lib/routing-mode";
 
 const defaultAutoRestartOpts: AutoRestartSettings = {
   on_crash: false,
@@ -148,8 +149,11 @@ export default function SettingsPage() {
       };
       const rawDev = cfg.mihomo?.Routing?.TunDevice || cfg.mihomo?.TunDevice || "Meta";
       const isLegacyStackAsDevice = ["gvisor", "mixed", "system"].includes(rawDev);
+      const routingMode = routingModeOf(cfg.mihomo?.Routing);
       const normalizedOptsRouting = {
         ...cfg.mihomo?.Routing,
+        TCP: routingMode,
+        UDP: routingMode,
         TunDevice: isLegacyStackAsDevice ? "Meta" : rawDev,
         TunStack: cfg.mihomo?.Routing?.TunStack || (isLegacyStackAsDevice ? rawDev : "system"),
       };
@@ -259,6 +263,19 @@ export default function SettingsPage() {
       mihomo: {
         ...config.mihomo,
         Routing: { ...config.mihomo.Routing, [field]: value },
+      },
+    };
+    setConfig(next);
+    setDirty(JSON.stringify(next) !== savedConfigRef.current);
+  };
+
+  const handleRoutingModeChange = (mode: RoutingMode) => {
+    if (!config) return;
+    const next = {
+      ...config,
+      mihomo: {
+        ...config.mihomo,
+        Routing: { ...config.mihomo.Routing, TCP: mode, UDP: mode },
       },
     };
     setConfig(next);
@@ -595,54 +612,58 @@ export default function SettingsPage() {
         {/* Card 2: Network & TUN/TPROXY Routing */}
         <Card title="Network & TUN/TPROXY Routing" icon={<Globe className="h-4 w-4" />}>
           <p className="mb-4 font-mono text-[10px] uppercase tracking-widest text-text-muted">
-            Interception modes, TUN interface device, and bypass MAC/IP rules
+            Single interception mode for TCP+UDP; TUN fields in TUN mode, bypass rules in TProxy mode
           </p>
-          <div className="grid grid-cols-2 gap-3">
-            <ConfigSelect
-              label="TCP"
-              value={config.mihomo.Routing.TCP}
-              options={["tproxy", "tun", "redirect", "disable"]}
-              onChange={(v) => handleRoutingChange("TCP", v)}
-            />
-            <ConfigSelect
-              label="UDP"
-              value={config.mihomo.Routing.UDP}
-              options={["tproxy", "tun", "disable"]}
-              onChange={(v) => handleRoutingChange("UDP", v)}
-            />
-          </div>
+          <ConfigSelect
+            label="Mode (TCP + UDP)"
+            value={routingModeOf(config.mihomo.Routing)}
+            options={ROUTING_MODES}
+            onChange={(v) => handleRoutingModeChange(v as RoutingMode)}
+          />
+          <p className="mt-2 font-mono text-[10px] text-text-muted">
+            TUN: Mihomo auto-route captures TCP+UDP. TProxy: nftables policy routing.
+            Disable: no transparent interception.
+          </p>
 
           <div className="mt-3 space-y-3">
-            <ConfigSelect
-              label="TUN Device"
-              value={config.mihomo.Routing.TunDevice || "Meta"}
-              options={["Meta", "tun0", "mihomo"]}
-              onChange={(v) => handleRoutingChange("TunDevice", v)}
-            />
-            <ConfigSelect
-              label="TUN Stack"
-              value={config.mihomo.Routing.TunStack || "system"}
-              options={["system", "gvisor", "mixed"]}
-              onChange={(v) => handleRoutingChange("TunStack", v)}
-            />
-            <ConfigTextArea
-              label="Bypass MAC Addresses"
-              placeholder="00:11:22:33:44:55 (one per line)"
-              value={(config.mihomo.Routing.BypassMACs || []).join("\n")}
-              onChange={(v) => handleBypassChange("BypassMACs", v)}
-            />
-            <ConfigTextArea
-              label="Bypass IPv4 Address / CIDR"
-              placeholder="192.168.1.100 (one per line)"
-              value={(config.mihomo.Routing.BypassIPs || []).join("\n")}
-              onChange={(v) => handleBypassChange("BypassIPs", v)}
-            />
-            <ConfigTextArea
-              label="Bypass IPv6 Address / CIDR"
-              placeholder="fe80::100 (one per line)"
-              value={(config.mihomo.Routing.BypassIP6s || []).join("\n")}
-              onChange={(v) => handleBypassChange("BypassIP6s", v)}
-            />
+            {routingModeOf(config.mihomo.Routing) === "tun" && (
+              <>
+                <ConfigSelect
+                  label="TUN Device"
+                  value={config.mihomo.Routing.TunDevice || "Meta"}
+                  options={["Meta", "tun0", "mihomo"]}
+                  onChange={(v) => handleRoutingChange("TunDevice", v)}
+                />
+                <ConfigSelect
+                  label="TUN Stack"
+                  value={config.mihomo.Routing.TunStack || "system"}
+                  options={["system", "gvisor", "mixed"]}
+                  onChange={(v) => handleRoutingChange("TunStack", v)}
+                />
+              </>
+            )}
+            {routingModeOf(config.mihomo.Routing) === "tproxy" && (
+              <>
+                <ConfigTextArea
+                  label="Bypass MAC Addresses"
+                  placeholder="00:11:22:33:44:55 (one per line)"
+                  value={(config.mihomo.Routing.BypassMACs || []).join("\n")}
+                  onChange={(v) => handleBypassChange("BypassMACs", v)}
+                />
+                <ConfigTextArea
+                  label="Bypass IPv4 Address / CIDR"
+                  placeholder="192.168.1.100 (one per line)"
+                  value={(config.mihomo.Routing.BypassIPs || []).join("\n")}
+                  onChange={(v) => handleBypassChange("BypassIPs", v)}
+                />
+                <ConfigTextArea
+                  label="Bypass IPv6 Address / CIDR"
+                  placeholder="fe80::100 (one per line)"
+                  value={(config.mihomo.Routing.BypassIP6s || []).join("\n")}
+                  onChange={(v) => handleBypassChange("BypassIP6s", v)}
+                />
+              </>
+            )}
           </div>
 
           {validating && (

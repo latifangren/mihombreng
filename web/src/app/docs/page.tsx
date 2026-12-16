@@ -31,34 +31,38 @@ export default function DocsPage() {
             </p>
             <div className="space-y-3 font-mono text-[11px] leading-relaxed select-text">
               <div>
-                <dt className="font-bold text-text uppercase tracking-wide">tcp / udp</dt>
+                <dt className="font-bold text-text uppercase tracking-wide">routing mode (tcp / udp)</dt>
                 <dd className="mt-0.5 text-text-muted">
-                  * <code className="text-primary font-bold">tproxy</code>: TCP/UDP policy redirect routing (IPv4/IPv6). Requires lo interface.
+                  One mode for TCP+UDP; the tcp/udp fields in the file must agree.
                   <br />
-                  * <code className="text-primary font-bold">tun</code>: Direct virtual tunnel device interface (Meta).
+                  * <code className="text-primary font-bold">tun</code>: Mihomo TUN auto-route captures TCP+UDP (device/stack below).
                   <br />
-                  * <code className="text-primary font-bold">redirect</code>: Simple TCP NAT redirect rules.
+                  * <code className="text-primary font-bold">tproxy</code>: nftables policy routing (IPv4/IPv6), requires lo; bypass lists apply only here.
+                  <br />
+                  * <code className="text-primary font-bold">disable</code>: no transparent interception.
+                  <br />
+                  Legacy mixed tcp/udp values and the removed <code className="text-primary font-bold">redirect</code> mode are migrated on load (tun wins, otherwise tproxy).
                 </dd>
               </div>
               <hr className="border-black/25" />
               <div>
                 <dt className="font-bold text-text uppercase tracking-wide">tun_device</dt>
                 <dd className="mt-0.5 text-text-muted">
-                  Virtual tun device created by the proxy core. Defaults to `Meta`.
+                  TUN mode only. Virtual tun device created by the proxy core (default `Meta`); `tun_stack` selects system/gvisor/mixed. Both are written into the core config on start.
                 </dd>
               </div>
               <hr className="border-black/25" />
               <div>
                 <dt className="font-bold text-text uppercase tracking-wide">bypass_macs</dt>
                 <dd className="mt-0.5 text-text-muted">
-                  List of client source MAC addresses (e.g. `00:11:22:33:44:55`) exempted from proxying completely.
+                  TProxy mode only. List of client source MAC addresses (e.g. `00:11:22:33:44:55`) exempted from proxying completely.
                 </dd>
               </div>
               <hr className="border-black/25" />
               <div>
                 <dt className="font-bold text-text uppercase tracking-wide">bypass_ips / bypass_ip6s</dt>
                 <dd className="mt-0.5 text-text-muted">
-                  CIDR networks bypassed from nftables interception. Directs matching IP nodes directly to the WAN default link.
+                  TProxy mode only. CIDR networks bypassed from nftables interception, sent directly to the WAN default link. In TUN mode use `tun.route-exclude-address` in the core config instead.
                 </dd>
               </div>
             </div>

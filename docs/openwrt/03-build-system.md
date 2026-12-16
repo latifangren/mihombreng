@@ -234,3 +234,41 @@ Some older planning docs still reference:
 - runtime Swagger regeneration
 
 Those describe earlier design intent, not current implementation.
+
+
+## Pinned third-party assets (supply chain)
+
+Build downloads (Mihomo core, geo data, Zashboard, MetaCubeXD, Yacd) are
+pinned by version **and** sha256, and verified before unpacking; a mismatch
+fails the build hard. Pin locations (keep all of them in sync):
+
+- `Makefile` (root, deb/arch packages + `download-assets`)
+- `scripts/build-openwrt.sh`
+- `deploy/docker/Dockerfile` (build args)
+- `deploy/openwrt/mihombreng/Makefile` (OpenWrt package; core hash selected
+  per `MIHOMO_ARCH`, unknown architecture = hard failure, except
+  `SMOKE_BUILD=1` placeholder builds)
+
+Current pins (2026-12-16): Mihomo `v1.19.35`, Zashboard `v3.30.0`,
+MetaCubeXD `v1.280.2`, Yacd at gh-pages commit
+`2d67ebfab3a8cd6cda6bd938366565d457f34768`. Geo data
+(`MetaCubeX/meta-rules-dat`) only publishes a rolling `latest` release with
+no dated tags, so the effective pin is the sha256 of the downloaded files;
+when upstream refreshes geo data the build fails until the hashes are
+deliberately updated. Hashes were computed from the official GitHub release
+assets (Zashboard's also matches the digest published by the GitHub API).
+
+### Updating a pin
+
+1. Download the new asset from the official release page, e.g.
+   `curl -fsSLO https://github.com/MetaCubeX/mihomo/releases/download/<ver>/mihomo-linux-arm64-<ver>.gz`
+2. `sha256sum <file>` and update the version + every `SHA256_*` for that
+   asset in all pin locations above (core: all architectures).
+3. Rebuild one target per path (root `make download-assets`, Docker,
+   OpenWrt package) and confirm `sha256sum -c` passes before unpacking.
+
+### Local OpenWrt SDK builds
+
+`Build/Prepare` copies sources from `$(MIHOMOMBRENG_SRC_DIR)`, default
+`/feed` (the `gh-action-sdk` layout). For a local SDK checkout override it:
+`make package/mihombreng/compile MIHOMOMBRENG_SRC_DIR=/path/to/mihombreng`.

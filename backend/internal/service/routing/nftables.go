@@ -1,12 +1,15 @@
 package routing
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"mihombreng/pkg/config"
@@ -16,56 +19,136 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
+// Bridge sysctl handling (tproxy mode only).
+//
+// bridge-nf-call-iptables/ip6tables are GLOBAL kernel switches: setting
+// them to 0 changes bridged-traffic firewalling for the whole box, not
+// just mihombreng. They are only touched in tproxy mode (loop
+// protection), and the original values are persisted to a state file
+// BEFORE changing them, so a controller crash/restart can still restore
+// them (the old code kept originals only in memory; a crash left the
+// global switch at 0 forever, and a re-apply would then record "0" as
+// the "original"). If the state file already exists, its values are the
+// originals and are never overwritten with the already-modified values.
 var (
+	bridgeMu                sync.Mutex
 	bridgeIptablesOriginal  string
 	bridgeIp6tablesOriginal string
 	bridgeTuningsApplied    bool
 )
 
-func applyBridgeSysctl() {
-	if data, err := os.ReadFile("/proc/sys/net/bridge/bridge-nf-call-iptables"); err == nil {
-		bridgeIptablesOriginal = strings.TrimSpace(string(data))
-		if err := os.WriteFile("/proc/sys/net/bridge/bridge-nf-call-iptables", []byte("0"), 0644); err != nil {
-			logger.Errorf("Failed to write bridge-nf-call-iptables: %v", err)
-		} else {
-			bridgeTuningsApplied = true
-			logger.Debug("Disabled bridge-nf-call-iptables")
+// bridgeStatePath is a var so tests can point it at a temp file.
+var bridgeStatePath = "/run/mihombreng-bridge-sysctl.state"
+
+const (
+	bridgeIptablesPath  = "/proc/sys/net/bridge/bridge-nf-call-iptables"
+	bridgeIp6tablesPath = "/proc/sys/net/bridge/bridge-nf-call-ip6tables"
+)
+
+func readBridgeState() (iptables, ip6tables string, ok bool) {
+	data, err := os.ReadFile(bridgeStatePath)
+	if err != nil {
+		return "", "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, found := strings.CutPrefix(line, "iptables="); found {
+			iptables = strings.TrimSpace(v)
+		}
+		if v, found := strings.CutPrefix(line, "ip6tables="); found {
+			ip6tables = strings.TrimSpace(v)
 		}
 	}
-	if data, err := os.ReadFile("/proc/sys/net/bridge/bridge-nf-call-ip6tables"); err == nil {
-		bridgeIp6tablesOriginal = strings.TrimSpace(string(data))
-		if err := os.WriteFile("/proc/sys/net/bridge/bridge-nf-call-ip6tables", []byte("0"), 0644); err != nil {
-			logger.Errorf("Failed to write bridge-nf-call-ip6tables: %v", err)
+	return iptables, ip6tables, iptables != "" || ip6tables != ""
+}
+
+func writeBridgeState(iptables, ip6tables string) error {
+	if err := os.MkdirAll(filepath.Dir(bridgeStatePath), 0755); err != nil {
+		return err
+	}
+	content := fmt.Sprintf("iptables=%s\nip6tables=%s\n", iptables, ip6tables)
+	return os.WriteFile(bridgeStatePath, []byte(content), 0600)
+}
+
+func applyBridgeSysctl() {
+	bridgeMu.Lock()
+	defer bridgeMu.Unlock()
+	if bridgeTuningsApplied {
+		return
+	}
+	orig4, orig6, haveState := readBridgeState()
+	if !haveState {
+		if data, err := os.ReadFile(bridgeIptablesPath); err == nil {
+			orig4 = strings.TrimSpace(string(data))
+		}
+		if data, err := os.ReadFile(bridgeIp6tablesPath); err == nil {
+			orig6 = strings.TrimSpace(string(data))
+		}
+		if orig4 == "" && orig6 == "" {
+			return // bridge sysctls absent (no br_netfilter); nothing to do
+		}
+		if err := writeBridgeState(orig4, orig6); err != nil {
+			logger.Errorf("Bridge sysctl: cannot persist originals to %s, not modifying globals: %v", bridgeStatePath, err)
+			return
+		}
+	}
+	bridgeIptablesOriginal, bridgeIp6tablesOriginal = orig4, orig6
+	for _, item := range []struct{ path, orig string }{
+		{bridgeIptablesPath, orig4},
+		{bridgeIp6tablesPath, orig6},
+	} {
+		if item.orig == "" {
+			continue
+		}
+		if err := os.WriteFile(item.path, []byte("0"), 0644); err != nil {
+			logger.Errorf("Failed to write %s: %v", item.path, err)
 		} else {
 			bridgeTuningsApplied = true
-			logger.Debug("Disabled bridge-nf-call-ip6tables")
+			logger.Debugf("Disabled %s (original %s saved in %s)", item.path, item.orig, bridgeStatePath)
 		}
 	}
 }
 
 func restoreBridgeSysctl() {
-	if !bridgeTuningsApplied {
-		return
-	}
-	if bridgeIptablesOriginal != "" {
-		if err := os.WriteFile("/proc/sys/net/bridge/bridge-nf-call-iptables", []byte(bridgeIptablesOriginal), 0644); err != nil {
-			logger.Errorf("Failed to restore bridge-nf-call-iptables: %v", err)
-		} else {
-			logger.Debugf("Restored bridge-nf-call-iptables to %s", bridgeIptablesOriginal)
+	bridgeMu.Lock()
+	defer bridgeMu.Unlock()
+	orig4, orig6 := bridgeIptablesOriginal, bridgeIp6tablesOriginal
+	if orig4 == "" && orig6 == "" {
+		// Controller restarted after a crash: recover originals from disk.
+		var ok bool
+		orig4, orig6, ok = readBridgeState()
+		if !ok {
+			return
 		}
 	}
-	if bridgeIp6tablesOriginal != "" {
-		if err := os.WriteFile("/proc/sys/net/bridge/bridge-nf-call-ip6tables", []byte(bridgeIp6tablesOriginal), 0644); err != nil {
-			logger.Errorf("Failed to restore bridge-nf-call-ip6tables: %v", err)
+	restored := true
+	for _, item := range []struct{ path, orig string }{
+		{bridgeIptablesPath, orig4},
+		{bridgeIp6tablesPath, orig6},
+	} {
+		if item.orig == "" {
+			continue
+		}
+		if err := os.WriteFile(item.path, []byte(item.orig), 0644); err != nil {
+			logger.Errorf("Failed to restore %s: %v", item.path, err)
+			restored = false
 		} else {
-			logger.Debugf("Restored bridge-nf-call-ip6tables to %s", bridgeIp6tablesOriginal)
+			logger.Debugf("Restored %s to %s", item.path, item.orig)
 		}
 	}
-	bridgeTuningsApplied = false
+	if restored {
+		_ = os.Remove(bridgeStatePath)
+		bridgeIptablesOriginal, bridgeIp6tablesOriginal = "", ""
+		bridgeTuningsApplied = false
+	}
 }
 
+// NftablesService serializes all routing operations with mu: the
+// sub-services keep per-setup state (conn, routingConfig), so concurrent
+// SetupRouting/CleanupAllRouting/health reads must not interleave. The
+// mihomo lifecycle lock already serializes the main callers; this is the
+// second line of defence for direct callers.
 type NftablesService struct {
-	conn            *nftables.Conn
+	mu              sync.Mutex
 	tunService      *TUNService
 	tproxyService   *TProxyService
 	redirectService *RedirectService
@@ -79,26 +162,67 @@ func NewNftablesService() *NftablesService {
 	}
 }
 
-func (n *NftablesService) withConn(fn func() error) error {
+// deleteOwnTable deletes one of our own inet tables if present and
+// flushes; a missing table is not an error, a failed flush is.
+func deleteOwnTable(conn *nftables.Conn, name string) error {
+	tables, err := conn.ListTables()
+	if err != nil {
+		return fmt.Errorf("list nft tables: %w", err)
+	}
+	for _, table := range tables {
+		if table.Name == name && table.Family == nftables.TableFamilyINet {
+			conn.DelTable(table)
+			if err := conn.Flush(); err != nil {
+				return fmt.Errorf("flush delete of table %s: %w", name, err)
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func ownTableExists(name string) (bool, error) {
 	conn, err := nftables.New()
 	if err != nil {
-		return fmt.Errorf("failed to create nftables connection: %w", err)
+		return false, err
 	}
-	n.conn = conn
-	defer func() {
-		n.conn = nil
-	}()
-	return fn()
+	tables, err := conn.ListTables()
+	if err != nil {
+		return false, err
+	}
+	for _, table := range tables {
+		if table.Name == name && table.Family == nftables.TableFamilyINet {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	// Defense in depth: a hand-edited mixed/legacy config must never
+	// install two routing managers at once.
+	if normalized, changed := routingConfig.Normalized(); changed {
+		logger.Warnf("SetupRouting: legacy routing tcp=%q udp=%q normalized to single mode %q", routingConfig.TCP, routingConfig.UDP, normalized.TCP)
+		routingConfig = normalized
+	}
 	logger.Debug("Starting SetupRouting")
 	logger.Debugf("Routing config - TCP: %s, UDP: %s", routingConfig.TCP, routingConfig.UDP)
 
+	// Idempotent re-apply starts from a clean slate. Cleanup errors are
+	// logged, not swallowed, but do not abort setup: the per-mode setup
+	// below recreates its own table either way.
 	logger.Debug("Step 1: Cleanup existing rules")
-	n.tunService.Cleanup(nil)
-	n.tproxyService.Cleanup(nil)
-	n.redirectService.Cleanup(nil)
+	for name, cleanup := range map[string]func(*nftables.Conn) error{
+		"tun":      n.tunService.Cleanup,
+		"tproxy":   n.tproxyService.Cleanup,
+		"redirect": n.redirectService.Cleanup,
+	} {
+		if err := cleanup(nil); err != nil {
+			logger.Warnf("SetupRouting: %s cleanup before setup: %v", name, err)
+		}
+	}
 
 	if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
 		logger.Debug("Step 2: Apply bridge sysctl loop protection")
@@ -149,50 +273,68 @@ func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error
 		logger.Info("TUN routing setup completed")
 	}
 
-	if routingConfig.TCP == config.RoutingModeRedirect {
-		logger.Debug("Setting up REDIRECT")
-
-		conn, err := nftables.New()
-		if err != nil {
-			return fmt.Errorf("failed to create nftables connection: %w", err)
-		}
-
-		if err := n.redirectService.Setup(conn); err != nil {
-			logger.Errorf("REDIRECT setup failed: %v", err)
-			return fmt.Errorf("failed to setup REDIRECT: %w", err)
-		}
-
-		if err := conn.Flush(); err != nil {
-			logger.Errorf("Failed to flush REDIRECT nftables: %v", err)
-			return fmt.Errorf("failed to flush nftables: %w", err)
-		}
-
-		logger.Info("REDIRECT routing setup completed")
-	}
-
 	logger.Debug("SetupRouting completed successfully")
 	return nil
 }
 
+// CleanupAllRouting removes only state mihombreng owns: its tproxy and
+// redirect tables, exact legacy TUN state, and the bridge sysctls it
+// changed. It must not be called unconditionally at controller startup
+// while a core is alive (main no longer does that; RestoreState decides).
 func (n *NftablesService) CleanupAllRouting() error {
-	logger.Debug("Restoring bridge sysctl values")
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	restoreBridgeSysctl()
-
-	return n.withConn(func() error {
-		n.tunService.Cleanup(n.conn)
-		n.tproxyService.Cleanup(n.conn)
-		n.redirectService.Cleanup(n.conn)
-		return n.conn.Flush()
-	})
+	var errs []error
+	for name, cleanup := range map[string]func(*nftables.Conn) error{
+		"tun":      n.tunService.Cleanup,
+		"tproxy":   n.tproxyService.Cleanup,
+		"redirect": n.redirectService.Cleanup,
+	} {
+		if err := cleanup(nil); err != nil {
+			errs = append(errs, fmt.Errorf("%s cleanup: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (n *NftablesService) IsTUNRoutingActive() bool {
 	return n.tunService.IsActive()
 }
 
+// RoutingInvariant implements domain.NftablesService.
+func (n *NftablesService) RoutingInvariant(routingConfig config.RoutingConfig) (bool, string, bool) {
+	routingConfig, _ = routingConfig.Normalized()
+	if routingConfig.TCP == config.RoutingModeTUN || routingConfig.UDP == config.RoutingModeTUN {
+		dev := routingConfig.TunDevice
+		if dev == "" {
+			dev = "Meta"
+		}
+		if _, err := netlink.LinkByName(dev); err != nil {
+			return false, fmt.Sprintf("tun-interface-missing: %s", dev), true
+		}
+	}
+	if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
+		exists, err := ownTableExists("mihombreng_tproxy")
+		if err != nil {
+			return false, fmt.Sprintf("cannot inspect nftables: %v", err), false
+		}
+		if !exists {
+			return false, "nft table mihombreng_tproxy missing", true
+		}
+	}
+	return true, "", true
+}
+
 func (n *NftablesService) ValidateRouting(routingConfig config.RoutingConfig) (bool, []string) {
 	var issues []string
 	valid := true
+
+	// Check 0a: single routing mode (mixed tcp/udp and redirect rejected)
+	if modeIssues := config.ValidateRoutingModes(routingConfig); len(modeIssues) > 0 {
+		valid = false
+		issues = append(issues, modeIssues...)
+	}
 
 	// Check 0: Config bypass lists validation
 	if configBypassIssues := validateBypassConfig(routingConfig); len(configBypassIssues) > 0 {
@@ -210,19 +352,9 @@ func (n *NftablesService) ValidateRouting(routingConfig config.RoutingConfig) (b
 		_ = conn
 	}
 
-	// Check 2: Check for routing table or interface conflicts if TUN is requested
-	if routingConfig.TCP == config.RoutingModeTUN || routingConfig.UDP == config.RoutingModeTUN {
-		// Check table 200 routes
-		routes, err := netlink.RouteList(nil, syscall.AF_INET)
-		if err == nil {
-			for _, r := range routes {
-				if r.Table == 200 {
-					issues = append(issues, "routing table 200 (TUN routing table) has existing OS routes, which may cause conflicts")
-					break
-				}
-			}
-		}
-	}
+	// TUN mode: policy routing belongs to Mihomo auto-route (table 2022);
+	// mihombreng installs no mark/table of its own, so there is no table
+	// conflict to validate here.
 
 	// Check 3: Check for routing table or interface checks if TProxy is requested
 	if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
@@ -249,6 +381,7 @@ func (n *NftablesService) ValidateRouting(routingConfig config.RoutingConfig) (b
 }
 
 func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) map[string]interface{} {
+	routingConfig, _ = routingConfig.Normalized()
 	statusMap := make(map[string]interface{})
 
 	if routingConfig.TCP == config.RoutingModeTUN || routingConfig.UDP == config.RoutingModeTUN {
@@ -277,9 +410,9 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 		statusMap["up"] = linkUp
 		statusMap["traffic"] = trafficNonZero
 
-		// routing: route in table 200/2022 exists
+		// routing: Mihomo auto-route default route (table 2022) exists
 		routeExists := false
-		for _, tableID := range []int{200, 2022} {
+		for _, tableID := range []int{2022} {
 			cmd := exec.Command("ip", "route", "show", "table", strconv.Itoa(tableID))
 			out, err := cmd.Output()
 			if err == nil && strings.Contains(string(out), "default") && strings.Contains(string(out), "dev "+tunDev) {
@@ -289,12 +422,12 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 		}
 		statusMap["routing"] = routeExists
 
-		// policy: ip rule for mark 200 exists
+		// policy: Mihomo auto-route ip rule (lookup table 2022) exists
 		ruleExists := false
 		rules, err := netlink.RuleList(syscall.AF_INET)
 		if err == nil {
 			for _, r := range rules {
-				if r.Mark == 200 {
+				if r.Table == 2022 {
 					ruleExists = true
 					break
 				}
@@ -302,15 +435,16 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 		}
 		statusMap["policy"] = ruleExists
 
-		// nftables: table mihombreng_tun exists
-		nftTableExists := false
+		// nftables: legacy mihombreng_tun table is gone (TUN routing is
+		// Mihomo auto-route now; a leftover table would mean stale state)
+		nftTableExists := true
 		conn, err := nftables.New()
 		if err == nil {
 			tables, err := conn.ListTables()
 			if err == nil {
 				for _, t := range tables {
 					if t != nil && t.Name == "mihombreng_tun" {
-						nftTableExists = true
+						nftTableExists = false
 						break
 					}
 				}
@@ -320,7 +454,7 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 
 		// gateway: gateway route valid
 		gwValid := false
-		for _, tableID := range []int{200, 2022} {
+		for _, tableID := range []int{2022} {
 			cmd := exec.Command("ip", "route", "show", "table", strconv.Itoa(tableID))
 			out, err := cmd.Output()
 			// If it's a TUN routing check, we don't strictly require the "via" keyword.

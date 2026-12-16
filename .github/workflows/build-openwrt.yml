@@ -37,15 +37,21 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: '1.26.12'
           cache-dependency-path: backend/go.sum
+
+      # Build the frontend on the runner (setup-node above) so the SDK
+      # package build does not need node/host or npm network access;
+      # the package Makefile skips npm when web/dist already exists.
+      - name: Build Frontend
+        run: cd web && npm ci && npm run build
 
       - name: Setup Feed Structure
         run: |

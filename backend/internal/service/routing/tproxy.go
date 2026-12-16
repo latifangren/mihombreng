@@ -51,7 +51,9 @@ func (tp *TProxyService) Setup(conn *nftables.Conn, routingConfig config.Routing
 }
 
 func (tp *TProxyService) Cleanup(_ *nftables.Conn) error {
-	tp.deleteRules()
+	if err := tp.deleteRules(); err != nil {
+		return err
+	}
 	tp.delPolicyRouting()
 	logger.Info("TPROXY cleanup successful")
 	return nil
@@ -784,14 +786,7 @@ func incrementIP(ip []byte) {
 func (tp *TProxyService) deleteRules() error {
 	nft, err := nftables.New()
 	if err != nil {
-		return err
+		return fmt.Errorf("nftables connection: %w", err)
 	}
-
-	nft.DelTable(&nftables.Table{
-		Name:   "mihombreng_tproxy",
-		Family: nftables.TableFamilyINet,
-	})
-
-	nft.Flush()
-	return nil
+	return deleteOwnTable(nft, "mihombreng_tproxy")
 }

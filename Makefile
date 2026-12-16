@@ -24,18 +24,52 @@ BIN_AMD64:=mihombreng-linux-amd64
 BIN_ARM64:=mihombreng-linux-arm64
 BIN_ARMHF:=mihombreng-linux-armv7
 
-# Mihomo
-MIHOMO_VERSION:=v1.19.29
+# Mihomo + aset pihak ketiga (pin versi & sha256)
+# Aset pihak ketiga dipin versi + sha256 dan diverifikasi SEBELUM unpack;
+# mismatch = build gagal keras. Cara update hash: docs/openwrt/03-build-system.md
+# (unduh aset rilis resmi, sha256sum, ganti versi+hash di semua tempat pin).
+# Geo: upstream meta-rules-dat hanya punya rilis rolling 'latest' (tanpa tag
+# bertanggal), jadi pin efektifnya adalah sha256 di bawah (snapshot 2026-12-16);
+# saat upstream memperbarui data, build gagal sampai hash diperbarui sadar.
+
+MIHOMO_VERSION:=v1.19.35
+GEO_VERSION:=latest
+ZASHBOARD_VERSION:=v3.30.0
+METACUBEXD_VERSION:=v1.280.2
+YACD_COMMIT:=2d67ebfab3a8cd6cda6bd938366565d457f34768
+SHA256_AMD64_V1:=9380a643f794c115f4ac25ee6a78267e88992290222dea2b3e3523ae5e622ccb
+SHA256_AMD64:=1230ba33f77f9da3a79583a4ebaacf12c4fb61884a4e9f178e96ced3f685f72a
+SHA256_ARM64:=c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94
+SHA256_ARMV7:=d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68
+SHA256_MIPS_SOFTFLOAT:=5bd5836bfc92e0637da0921aae8615a9968b0a6f583cd290aba9a712587e1924
+SHA256_MIPSLE_SOFTFLOAT:=3637b2b72c87cd38a5769ea01214226893e115bfd91af817f2e07f7cd1958c0d
+SHA256_386:=139ca52dd4514cbe27e49643885005e82058e9a52ec966d71ee4bf971a901423
+SHA256_GEO_COUNTRY_MMDB:=c03dce77031b24ae3fe1aa1c2206cedf8cbbbd0b563002f6e83f71d72a8584aa
+SHA256_GEO_GEOIP_DAT:=51f2d65dc6427334235b09e1477963c087241d25f0c16bbf9da744d1f4b51013
+SHA256_GEO_GEOSITE_DAT:=39938593b6cbc7b143daf4ab057a3576fe01a77f0d7b140def3f9f96e182b1b2
+SHA256_GEO_GEOIP_METADB:=4d71e52bd50b84b0a4e53c75ae237816f35c3b769b1de6ad79221d46f6f70887
+SHA256_ZASHBOARD:=1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7
+SHA256_METACUBEXD:=feeae9a2fbd9fe63cb7ce9aafc009e4ddfc2fb51fedbb552848d827c4caec565
+SHA256_YACD:=d11fc561f7ee1fd3de107534a885bdf15d2e2c68c4620e46055f1dc72eaeb034
 MIHOMO_URL_BASE:=https://github.com/MetaCubeX/mihomo/releases/download/$(MIHOMO_VERSION)
 MIHOMO_ARCH_AMD64:=mihomo-linux-amd64-v1
 MIHOMO_ARCH_ARM64:=mihomo-linux-arm64
 MIHOMO_ARCH_ARMHF:=mihomo-linux-armv7
 
-# GeoIP / Geosite
-URL_GEOIP_MMDB:=https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/country.mmdb
-URL_GEOIP_DAT:=https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.dat
-URL_GEOSITE:=https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat
-URL_GEOIP_META:=https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb
+# GeoIP / Geosite (rilis rolling 'latest', dipin sha256 di atas)
+URL_GEOIP_MMDB:=https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/country.mmdb
+URL_GEOIP_DAT:=https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/geoip.dat
+URL_GEOSITE:=https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/geosite.dat
+URL_GEOIP_META:=https://github.com/MetaCubeX/meta-rules-dat/releases/download/$(GEO_VERSION)/geoip.metadb
+URL_ZASHBOARD:=https://github.com/Zephyruso/zashboard/releases/download/$(ZASHBOARD_VERSION)/dist.zip
+URL_METACUBEXD:=https://github.com/MetaCubeX/metacubexd/releases/download/$(METACUBEXD_VERSION)/compressed-dist.tgz
+URL_YACD:=https://github.com/MetaCubeX/Yacd-meta/archive/$(YACD_COMMIT).zip
+
+# verify_sha256 <file> <expected-sha256> — gagal keras bila mismatch/kosong
+define verify_sha256
+	@test -n "$(2)" || { echo "ERROR: pin sha256 kosong untuk $(1)"; exit 1; }
+	@echo "$(2)  $(1)" | sha256sum -c -
+endef
 
 .PHONY: all clean download-assets build-core build-amd64 build-arm64 build-armhf deb-amd64 deb-arm64 deb-armhf arch-x86_64 arch-aarch64 arch-armv7h build-all build-deb build-arch backend-build web-build docker-build help
 
@@ -153,27 +187,34 @@ openwrt-clean:
 
 download-assets:
 	mkdir -p $(BUILD_DIR)/assets
-	@echo "Downloading GeoIP assets..."
+	@echo "Downloading GeoIP assets (pinned sha256)..."
 	[ -f $(BUILD_DIR)/assets/country.mmdb ] || wget -q -O $(BUILD_DIR)/assets/country.mmdb $(URL_GEOIP_MMDB)
+	$(call verify_sha256,$(BUILD_DIR)/assets/country.mmdb,$(SHA256_GEO_COUNTRY_MMDB))
 	[ -f $(BUILD_DIR)/assets/geoip.dat ] || wget -q -O $(BUILD_DIR)/assets/geoip.dat $(URL_GEOIP_DAT)
+	$(call verify_sha256,$(BUILD_DIR)/assets/geoip.dat,$(SHA256_GEO_GEOIP_DAT))
 	[ -f $(BUILD_DIR)/assets/geosite.dat ] || wget -q -O $(BUILD_DIR)/assets/geosite.dat $(URL_GEOSITE)
+	$(call verify_sha256,$(BUILD_DIR)/assets/geosite.dat,$(SHA256_GEO_GEOSITE_DAT))
 	[ -f $(BUILD_DIR)/assets/geoip.metadb ] || wget -q -O $(BUILD_DIR)/assets/geoip.metadb $(URL_GEOIP_META)
-	@echo "Downloading UI assets..."
-	[ -f $(BUILD_DIR)/assets/zashboard.zip ] || curl -sL -o $(BUILD_DIR)/assets/zashboard.zip "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip"
+	$(call verify_sha256,$(BUILD_DIR)/assets/geoip.metadb,$(SHA256_GEO_GEOIP_METADB))
+	@echo "Downloading UI assets (pinned sha256)..."
+	[ -f $(BUILD_DIR)/assets/zashboard.zip ] || curl -fsSL -o $(BUILD_DIR)/assets/zashboard.zip "$(URL_ZASHBOARD)"
+	$(call verify_sha256,$(BUILD_DIR)/assets/zashboard.zip,$(SHA256_ZASHBOARD))
 	rm -rf $(BUILD_DIR)/assets/ui/zashboard $(BUILD_DIR)/assets/temp_zashboard
 	mkdir -p $(BUILD_DIR)/assets/ui/zashboard
 	unzip -q -o $(BUILD_DIR)/assets/zashboard.zip -d $(BUILD_DIR)/assets/temp_zashboard
 	mv $(BUILD_DIR)/assets/temp_zashboard/dist/* $(BUILD_DIR)/assets/ui/zashboard/
 	rm -rf $(BUILD_DIR)/assets/temp_zashboard
-	[ -f $(BUILD_DIR)/assets/metacubexd.tgz ] || curl -sL -o $(BUILD_DIR)/assets/metacubexd.tgz "https://github.com/MetaCubeX/metacubexd/releases/latest/download/compressed-dist.tgz"
+	[ -f $(BUILD_DIR)/assets/metacubexd.tgz ] || curl -fsSL -o $(BUILD_DIR)/assets/metacubexd.tgz "$(URL_METACUBEXD)"
+	$(call verify_sha256,$(BUILD_DIR)/assets/metacubexd.tgz,$(SHA256_METACUBEXD))
 	rm -rf $(BUILD_DIR)/assets/ui/metacubexd
 	mkdir -p $(BUILD_DIR)/assets/ui/metacubexd
-	tar -xzf $(BUILD_DIR)/assets/metacubexd.tgz -C $(BUILD_DIR)/assets/ui/metacubexd --strip-components=0
-	[ -f $(BUILD_DIR)/assets/yacd.zip ] || curl -sL -o $(BUILD_DIR)/assets/yacd.zip "https://github.com/MetaCubeX/Yacd-meta/archive/refs/heads/gh-pages.zip"
+	tar --no-same-owner -xzf $(BUILD_DIR)/assets/metacubexd.tgz -C $(BUILD_DIR)/assets/ui/metacubexd --strip-components=0
+	[ -f $(BUILD_DIR)/assets/yacd.zip ] || curl -fsSL -o $(BUILD_DIR)/assets/yacd.zip "$(URL_YACD)"
+	$(call verify_sha256,$(BUILD_DIR)/assets/yacd.zip,$(SHA256_YACD))
 	rm -rf $(BUILD_DIR)/assets/ui/yacd $(BUILD_DIR)/assets/temp_yacd
 	mkdir -p $(BUILD_DIR)/assets/ui/yacd
 	unzip -q -o $(BUILD_DIR)/assets/yacd.zip -d $(BUILD_DIR)/assets/temp_yacd
-	mv $(BUILD_DIR)/assets/temp_yacd/Yacd-meta-gh-pages/* $(BUILD_DIR)/assets/ui/yacd/
+	mv $(BUILD_DIR)/assets/temp_yacd/Yacd-meta-$(YACD_COMMIT)/* $(BUILD_DIR)/assets/ui/yacd/
 	rm -rf $(BUILD_DIR)/assets/temp_yacd
 
 # ── Debian Package ──────────────────────────────────────────
@@ -196,13 +237,17 @@ define build_deb
 		echo "Error: $(CORE_DIR)/$(2) not found!"; exit 1; \
 	fi
 
-	# Mihomo binary
-	@if [ ! -f $(BUILD_DIR)/assets/mihomo-$(1) ]; then \
+	# Mihomo binary (pin sha256 argumen ke-4, verifikasi sebelum unpack)
+	@mkdir -p $(BUILD_DIR)/assets
+	@if [ ! -f $(BUILD_DIR)/assets/mihomo-$(1).gz ]; then \
 		echo "Downloading Mihomo $(MIHOMO_VERSION) for $(1)..."; \
 		wget -q -O $(BUILD_DIR)/assets/mihomo-$(1).gz $(MIHOMO_URL_BASE)/$(3)-$(MIHOMO_VERSION).gz; \
-		gunzip $(BUILD_DIR)/assets/mihomo-$(1).gz; \
-		chmod +x $(BUILD_DIR)/assets/mihomo-$(1); \
 	fi
+	@test -n "$(4)" || { echo "ERROR: pin sha256 Mihomo kosong untuk $(1)"; exit 1; }
+	@echo "$(4)  $(BUILD_DIR)/assets/mihomo-$(1).gz" | sha256sum -c -
+	@gunzip -cf $(BUILD_DIR)/assets/mihomo-$(1).gz > $(BUILD_DIR)/assets/mihomo-$(1).tmp
+	@mv $(BUILD_DIR)/assets/mihomo-$(1).tmp $(BUILD_DIR)/assets/mihomo-$(1)
+	@chmod +x $(BUILD_DIR)/assets/mihomo-$(1)
 	cp $(BUILD_DIR)/assets/mihomo-$(1) $(PKG_DIR)/usr/bin/mihomo
 	chmod +x $(PKG_DIR)/usr/bin/mihomo
 
@@ -260,13 +305,13 @@ define build_deb
 endef
 
 deb-amd64: build-amd64 download-assets
-	$(call build_deb,$(PKG_ARCH_AMD64),$(BIN_AMD64),$(MIHOMO_ARCH_AMD64))
+	$(call build_deb,$(PKG_ARCH_AMD64),$(BIN_AMD64),$(MIHOMO_ARCH_AMD64),$(SHA256_AMD64_V1))
 
 deb-arm64: build-arm64 download-assets
-	$(call build_deb,$(PKG_ARCH_ARM64),$(BIN_ARM64),$(MIHOMO_ARCH_ARM64))
+	$(call build_deb,$(PKG_ARCH_ARM64),$(BIN_ARM64),$(MIHOMO_ARCH_ARM64),$(SHA256_ARM64))
 
 deb-armhf: build-armhf download-assets
-	$(call build_deb,$(PKG_ARCH_ARMHF),$(BIN_ARMHF),$(MIHOMO_ARCH_ARMHF))
+	$(call build_deb,$(PKG_ARCH_ARMHF),$(BIN_ARMHF),$(MIHOMO_ARCH_ARMHF),$(SHA256_ARMV7))
 
 # ── Arch Linux Package ──────────────────────────────────────
 
@@ -287,13 +332,17 @@ define build_arch
 		echo "Error: $(CORE_DIR)/$(2) not found!"; exit 1; \
 	fi
 
-	# Mihomo binary
-	@if [ ! -f $(BUILD_DIR)/assets/mihomo-$(1) ]; then \
+	# Mihomo binary (pin sha256 argumen ke-4, verifikasi sebelum unpack)
+	@mkdir -p $(BUILD_DIR)/assets
+	@if [ ! -f $(BUILD_DIR)/assets/mihomo-$(1).gz ]; then \
 		echo "Downloading Mihomo $(MIHOMO_VERSION) for $(1)..."; \
 		wget -q -O $(BUILD_DIR)/assets/mihomo-$(1).gz $(MIHOMO_URL_BASE)/$(3)-$(MIHOMO_VERSION).gz; \
-		gunzip $(BUILD_DIR)/assets/mihomo-$(1).gz; \
-		chmod +x $(BUILD_DIR)/assets/mihomo-$(1); \
 	fi
+	@test -n "$(4)" || { echo "ERROR: pin sha256 Mihomo kosong untuk $(1)"; exit 1; }
+	@echo "$(4)  $(BUILD_DIR)/assets/mihomo-$(1).gz" | sha256sum -c -
+	@gunzip -cf $(BUILD_DIR)/assets/mihomo-$(1).gz > $(BUILD_DIR)/assets/mihomo-$(1).tmp
+	@mv $(BUILD_DIR)/assets/mihomo-$(1).tmp $(BUILD_DIR)/assets/mihomo-$(1)
+	@chmod +x $(BUILD_DIR)/assets/mihomo-$(1)
 	cp $(BUILD_DIR)/assets/mihomo-$(1) $(PKG_DIR)/usr/bin/mihomo
 	chmod +x $(PKG_DIR)/usr/bin/mihomo
 
@@ -349,10 +398,10 @@ define build_arch
 endef
 
 arch-x86_64: build-amd64 download-assets
-	$(call build_arch,$(PKG_ARCH_ARCH_X86_64),$(BIN_AMD64),$(MIHOMO_ARCH_AMD64))
+	$(call build_arch,$(PKG_ARCH_ARCH_X86_64),$(BIN_AMD64),$(MIHOMO_ARCH_AMD64),$(SHA256_AMD64_V1))
 
 arch-aarch64: build-arm64 download-assets
-	$(call build_arch,$(PKG_ARCH_ARCH_AARCH64),$(BIN_ARM64),$(MIHOMO_ARCH_ARM64))
+	$(call build_arch,$(PKG_ARCH_ARCH_AARCH64),$(BIN_ARM64),$(MIHOMO_ARCH_ARM64),$(SHA256_ARM64))
 
 arch-armv7h: build-armhf download-assets
-	$(call build_arch,$(PKG_ARCH_ARCH_ARMV7H),$(BIN_ARMHF),$(MIHOMO_ARCH_ARMHF))
+	$(call build_arch,$(PKG_ARCH_ARCH_ARMV7H),$(BIN_ARMHF),$(MIHOMO_ARCH_ARMHF),$(SHA256_ARMV7))

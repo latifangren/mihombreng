@@ -14,6 +14,7 @@ import (
 
 	"mihombreng/pkg/config"
 	"mihombreng/pkg/logger"
+	"mihombreng/pkg/safepath"
 )
 
 type BackupEntry struct {
@@ -55,12 +56,13 @@ func (s *Service) initializeTargets() {
 	}
 	for _, tc := range s.config.Backup.Targets {
 		target, err := NewTarget(TargetConfig{
-			Name:     tc.Name,
-			Type:     tc.Type,
-			URL:      tc.URL,
-			Username: tc.Username,
-			Password: tc.Password,
-			Enabled:  tc.Enabled,
+			Name:              tc.Name,
+			Type:              tc.Type,
+			URL:               tc.URL,
+			Username:          tc.Username,
+			Password:          tc.Password,
+			Enabled:           tc.Enabled,
+			AllowPrivateFetch: s.config.API.AllowPrivateFetch,
 		})
 		if err != nil {
 			logger.Errorf("Failed to initialize remote backup target %s: %v", tc.Name, err)
@@ -83,11 +85,14 @@ func (s *Service) CreateBackup(source string) (*BackupEntry, int, error) {
 	}
 
 	backupPath := filepath.Join(backupDir, backupFilename)
-	file, err := os.Create(backupPath)
+	// Archives contain the app config (auth credential, WebDAV
+	// passwords): owner-only.
+	file, err := os.OpenFile(backupPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to create backup file: %w", err)
 	}
 	defer file.Close()
+	_ = file.Chmod(0600)
 
 	gzipWriter := gzip.NewWriter(file)
 	defer gzipWriter.Close()
@@ -134,6 +139,10 @@ func (s *Service) CreateBackup(source string) (*BackupEntry, int, error) {
 func (s *Service) ListBackups() ([]BackupEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.listBackupsLocked()
+}
+
+func (s *Service) listBackupsLocked() ([]BackupEntry, error) {
 
 	backupDir := s.getBackupDir()
 	entries, err := os.ReadDir(backupDir)
@@ -146,7 +155,7 @@ func (s *Service) ListBackups() ([]BackupEntry, error) {
 
 	backups := make([]BackupEntry, 0)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".tar.gz") {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(entry.Name(), ".tar.gz") {
 			continue
 		}
 		info, err := entry.Info()
@@ -187,8 +196,10 @@ func (s *Service) DeleteBackup(filename string) error {
 		return fmt.Errorf("invalid backup filename")
 	}
 
-	backupDir := s.getBackupDir()
-	targetPath := filepath.Join(backupDir, filename)
+	targetPath, err := safepath.SafeJoin(s.getBackupDir(), filename)
+	if err != nil {
+		return fmt.Errorf("invalid backup filename")
+	}
 	if err := os.Remove(targetPath); err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("backup file not found")
@@ -199,9 +210,14 @@ func (s *Service) DeleteBackup(filename string) error {
 }
 
 func (s *Service) RestoreFromHistory(filename string) error {
-	backupDir := s.getBackupDir()
 	filename = filepath.Base(filename)
-	sourcePath := filepath.Join(backupDir, filename)
+	if !strings.HasSuffix(filename, ".tar.gz") {
+		return fmt.Errorf("invalid backup filename")
+	}
+	sourcePath, err := safepath.SafeJoin(s.getBackupDir(), filename)
+	if err != nil {
+		return fmt.Errorf("invalid backup filename")
+	}
 
 	if _, err := os.Stat(sourcePath); err != nil {
 		return fmt.Errorf("backup file not found")
@@ -456,6 +472,12 @@ func writeBackupFile(tarWriter *tar.Writer, sourcePath string, info os.FileInfo,
 	return nil
 }
 
+const (
+	maxRestoreEntries    = 10000
+	maxRestoreTotalBytes = 512 << 20 // 512 MiB uncompressed
+	maxRestoreFileBytes  = 256 << 20 // 256 MiB per file
+)
+
 func (s *Service) restoreFromPath(backupPath string) error {
 	srcFile, err := os.Open(backupPath)
 	if err != nil {
@@ -473,6 +495,8 @@ func (s *Service) restoreFromPath(backupPath string) error {
 	runtimeRoot := s.runtimeRoot()
 	workingDir := filepath.Clean(s.config.Mihomo.WorkingDir)
 
+	entries := 0
+	var totalBytes int64
 	for {
 		header, err := tarReader.Next()
 		if err == io.EOF {
@@ -481,59 +505,140 @@ func (s *Service) restoreFromPath(backupPath string) error {
 		if err != nil {
 			return fmt.Errorf("failed to read tar file")
 		}
-		if header.Typeflag != tar.TypeReg {
+		entries++
+		if entries > maxRestoreEntries {
+			return fmt.Errorf("backup contains too many entries")
+		}
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if clean := filepath.Clean(filepath.FromSlash(header.Name)); clean == "root" || clean == "working_dir" {
+				continue
+			}
+			targetPath, err := s.resolveRestoreTargetPath(header.Name, runtimeRoot, workingDir)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(targetPath, 0755); err != nil {
+				return fmt.Errorf("failed to create directory")
+			}
 			continue
+		case tar.TypeReg:
+			// handled below
+		default:
+			// Symlinks, hardlinks, devices, fifos: never restore them;
+			// a link entry is the classic tar-slip escape.
+			return fmt.Errorf("backup contains unsupported entry type %q for %q", header.Typeflag, header.Name)
+		}
+		if header.Size < 0 || header.Size > maxRestoreFileBytes {
+			return fmt.Errorf("backup entry %q exceeds size limit", header.Name)
+		}
+		totalBytes += header.Size
+		if totalBytes > maxRestoreTotalBytes {
+			return fmt.Errorf("backup exceeds total uncompressed size limit")
 		}
 
 		targetPath, err := s.resolveRestoreTargetPath(header.Name, runtimeRoot, workingDir)
 		if err != nil {
-			return err
+			// A pre-existing symlink at the destination pointing
+			// outside fails resolution; remove the link itself (never
+			// follow it) and retry once.
+			if lexical, lerr := s.lexicalRestoreTargetPath(header.Name, runtimeRoot, workingDir); lerr == nil {
+				if info, serr := os.Lstat(lexical); serr == nil && info.Mode()&os.ModeSymlink != 0 {
+					_ = os.Remove(lexical)
+					targetPath, err = s.resolveRestoreTargetPath(header.Name, runtimeRoot, workingDir)
+				}
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
 			return fmt.Errorf("failed to create directory")
 		}
-		dstFile, err := os.Create(targetPath)
+		// Re-resolve after MkdirAll: a pre-existing symlinked directory
+		// component must not redirect the write outside the root.
+		targetPath, err = s.resolveRestoreTargetPath(header.Name, runtimeRoot, workingDir)
+		if err != nil {
+			return err
+		}
+		// Never write through a symlink at the destination itself.
+		if info, err := os.Lstat(targetPath); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				if err := os.Remove(targetPath); err != nil {
+					return fmt.Errorf("failed to replace symlinked restore target")
+				}
+			} else if info.IsDir() {
+				return fmt.Errorf("restore target %q is a directory", header.Name)
+			}
+		}
+		dstFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 		if err != nil {
 			return fmt.Errorf("failed to create file")
 		}
-		if _, err := io.Copy(dstFile, tarReader); err != nil {
-			dstFile.Close()
+		written, copyErr := io.Copy(dstFile, io.LimitReader(tarReader, maxRestoreFileBytes+1))
+		closeErr := dstFile.Close()
+		if copyErr != nil {
 			return fmt.Errorf("failed to extract file")
 		}
-		if err := dstFile.Close(); err != nil {
+		if written > maxRestoreFileBytes {
+			return fmt.Errorf("backup entry %q exceeds size limit", header.Name)
+		}
+		if closeErr != nil {
 			return fmt.Errorf("failed to finalize restored file")
 		}
+		_ = os.Chmod(targetPath, 0600)
 	}
 	return nil
 }
 
-func (s *Service) resolveRestoreTargetPath(archiveName, runtimeRoot, workingDir string) (string, error) {
-	cleanName := filepath.Clean(filepath.FromSlash(archiveName))
-	if cleanName == "." || cleanName == "" {
+func (s *Service) lexicalRestoreTargetPath(archiveName, runtimeRoot, workingDir string) (string, error) {
+	root, parts, err := restoreRootAndParts(archiveName, runtimeRoot, workingDir)
+	if err != nil {
+		return "", err
+	}
+	joined := filepath.Join(append([]string{root}, parts[1:]...)...)
+	// Lexical containment: callers may Lstat/remove this path, so it
+	// must never point outside root even before symlink resolution.
+	rel, err := filepath.Rel(filepath.Clean(root), joined)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("backup contains invalid path")
 	}
+	return joined, nil
+}
 
+func restoreRootAndParts(archiveName, runtimeRoot, workingDir string) (string, []string, error) {
+	if filepath.IsAbs(archiveName) || strings.HasPrefix(archiveName, "/") {
+		return "", nil, fmt.Errorf("backup contains invalid path")
+	}
+	cleanName := filepath.Clean(filepath.FromSlash(archiveName))
 	parts := strings.Split(filepath.ToSlash(cleanName), "/")
 	if len(parts) < 2 {
-		return "", fmt.Errorf("backup contains invalid path")
+		return "", nil, fmt.Errorf("backup contains invalid path")
 	}
-
+	var root string
 	switch parts[0] {
 	case "root":
-		targetPath := filepath.Join(runtimeRoot, filepath.Join(parts[1:]...))
-		if !strings.HasPrefix(filepath.Clean(targetPath), runtimeRoot) {
-			return "", fmt.Errorf("backup contains invalid path")
-		}
-		return targetPath, nil
+		root = runtimeRoot
 	case "working_dir":
-		targetPath := filepath.Join(workingDir, filepath.Join(parts[1:]...))
-		if !strings.HasPrefix(filepath.Clean(targetPath), workingDir) {
-			return "", fmt.Errorf("backup contains invalid path")
-		}
-		return targetPath, nil
+		root = workingDir
 	default:
+		return "", nil, fmt.Errorf("backup contains invalid path")
+	}
+	return root, parts, nil
+}
+
+func (s *Service) resolveRestoreTargetPath(archiveName, runtimeRoot, workingDir string) (string, error) {
+	root, parts, err := restoreRootAndParts(archiveName, runtimeRoot, workingDir)
+	if err != nil {
+		return "", err
+	}
+	// Segment-aware containment + symlink resolution (a plain prefix
+	// check would accept a sibling like "<root>-evil").
+	targetPath, err := safepath.SafeJoin(root, parts[1:]...)
+	if err != nil {
 		return "", fmt.Errorf("backup contains invalid path")
 	}
+	return targetPath, nil
 }
 
 // Remote target methods
@@ -542,14 +647,18 @@ func (s *Service) GetRemoteTargets() []TargetConfig {
 	if s.config == nil {
 		return nil
 	}
-	var result []TargetConfig
+	result := []TargetConfig{}
 	for _, tc := range s.config.Backup.Targets {
+		masked := ""
+		if tc.Password != "" {
+			masked = config.MaskedSecret
+		}
 		result = append(result, TargetConfig{
 			Name:     tc.Name,
 			Type:     tc.Type,
 			URL:      tc.URL,
 			Username: tc.Username,
-			Password: tc.Password,
+			Password: masked,
 			Enabled:  tc.Enabled,
 		})
 	}
@@ -578,7 +687,7 @@ func (s *Service) SyncToRemote(name string, filename string) (string, error) {
 
 	// If no filename specified, use latest backup
 	if filename == "" {
-		backups, err := s.ListBackups()
+		backups, err := s.listBackupsLocked()
 		if err != nil {
 			return "", fmt.Errorf("failed to list backups: %w", err)
 		}
@@ -588,9 +697,14 @@ func (s *Service) SyncToRemote(name string, filename string) (string, error) {
 		filename = backups[0].Filename
 	}
 
-	// Open the backup file
-	backupDir := s.getBackupDir()
-	backupPath := filepath.Join(backupDir, filename)
+	filename = filepath.Base(filename)
+	if !strings.HasSuffix(filename, ".tar.gz") {
+		return "", fmt.Errorf("invalid backup filename")
+	}
+	backupPath, err := safepath.SafeJoin(s.getBackupDir(), filename)
+	if err != nil {
+		return "", fmt.Errorf("invalid backup filename")
+	}
 	file, err := os.Open(backupPath)
 	if err != nil {
 		return "", fmt.Errorf("failed to open backup file: %w", err)
@@ -623,7 +737,10 @@ func (s *Service) GetBackupPath(filename string) (string, error) {
 		return "", fmt.Errorf("invalid backup filename")
 	}
 
-	backupPath := filepath.Join(s.getBackupDir(), filename)
+	backupPath, err := safepath.SafeJoin(s.getBackupDir(), filename)
+	if err != nil {
+		return "", fmt.Errorf("invalid backup filename")
+	}
 	if _, err := os.Stat(backupPath); err != nil {
 		if os.IsNotExist(err) {
 			return "", fmt.Errorf("backup file not found")

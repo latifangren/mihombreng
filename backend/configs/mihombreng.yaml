@@ -28,9 +28,11 @@ logging:
   max_age: 28                     # Maximum days to keep old log files
 
 api:
-  rate_limit: 100                 # Maximum requests per minute per IP
+  rate_limit: 600                 # Maximum requests per minute per IP
   timeout: 30                     # API request timeout in seconds
-  enable_swagger: true            # Enable Swagger UI documentation at /swagger/index.html
+  enable_swagger: false  # Swagger off by default (aktifkan hanya untuk dev lokal)            # Enable Swagger UI documentation at /swagger/index.html
+  # Kosong di default terkemas: token acak digenerate saat first-run.
+  auth_token: ""
   cors:
     enabled: true                 # Enable CORS for cross-origin requests
     allowed_origins:              # Allowed origins for CORS (use * for all)

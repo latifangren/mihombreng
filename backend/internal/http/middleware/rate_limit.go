@@ -63,16 +63,18 @@ func (rl *rateLimiter) getVisitor(ip string) *rate.Limiter {
 	return v.limiter
 }
 
-// RateLimit creates a Gin middleware for rate limiting
-func RateLimit(reqsPerSec int) gin.HandlerFunc {
+// RateLimit creates a Gin middleware limiting each client IP to
+// reqsPerMinute requests per minute (the unit api.rate_limit is
+// documented/configured in), with a burst of the same size.
+func RateLimit(reqsPerMinute int) gin.HandlerFunc {
 	// If rate limit is 0 or negative, disable it
-	if reqsPerSec <= 0 {
+	if reqsPerMinute <= 0 {
 		return func(c *gin.Context) {
 			c.Next()
 		}
 	}
 
-	rl := newRateLimiter(rate.Limit(reqsPerSec), reqsPerSec)
+	rl := newRateLimiter(rate.Every(time.Minute/time.Duration(reqsPerMinute)), reqsPerMinute)
 
 	return func(c *gin.Context) {
 		limiter := rl.getVisitor(c.ClientIP())

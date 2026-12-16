@@ -3,7 +3,8 @@ include $(TOPDIR)/rules.mk
 # Touch workflow path to validate dev smoke-build trigger.
 PKG_NAME:=luci-app-mihombreng
 
-PKG_VERSION:=$(shell grep -m 1 '^version:' ../../../defaults/mihombreng.yaml | awk '{print $$2}' | tr -d '"')
+# Feed layout (CI) copies defaults/ next to this Makefile; repo layout has it at ../../../defaults.
+PKG_VERSION:=$(shell grep -h -m 1 '^version:' ./mihombreng.yaml ../mihombreng/mihombreng.yaml ../../../defaults/mihombreng.yaml 2>/dev/null | head -n 1 | awk '{print $$2}' | tr -d '"')
 PKG_RELEASE:=1
 
 PKG_MAINTAINER:=latifangren

@@ -304,8 +304,8 @@ Backend build performs:
 
 CI versions:
 
-- Go 1.24
-- Node 20
+- Go 1.26
+- Node 22/24 (CI matrix; rilis memakai Node 22)
 
 Prefer CI versions for release validation.
 

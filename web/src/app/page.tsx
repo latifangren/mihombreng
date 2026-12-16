@@ -15,6 +15,7 @@ import { useNavigate } from "react-router-dom";
 import { configApi, mihomoApi } from "@/services/api";
 import type { AppConfig, AppUpdateCheck } from "@/types";
 import toast from "react-hot-toast";
+import { ROUTING_MODES, routingModeOf, type RoutingMode } from "@/lib/routing-mode";
 import {
   Activity,
   ArrowUpRight,
@@ -109,12 +110,12 @@ export default function DashboardPage() {
     mihomoApi.checkUpdate().then(setUpdateCheck).catch(() => setUpdateCheck(null));
   }, []);
 
-  const handleRoutingSwitch = async (tcp: string, udp: string) => {
+  const handleRoutingSwitch = async (mode: RoutingMode) => {
     if (!config) return;
     setUpdatingRouting(true);
     const loadingToast = toast.loading("Validating and applying routing...");
     try {
-      const validation = await configApi.validateRouting({ TCP: tcp, UDP: udp });
+      const validation = await configApi.validateRouting({ TCP: mode, UDP: mode });
       if (!validation.valid) {
         toast.error(`Validation failed: ${validation.issues.join(", ")}`, { id: loadingToast });
         return;
@@ -126,8 +127,8 @@ export default function DashboardPage() {
           ...config.mihomo,
           Routing: {
             ...config.mihomo.Routing,
-            TCP: tcp,
-            UDP: udp,
+            TCP: mode,
+            UDP: mode,
           }
         }
       };
@@ -332,37 +333,20 @@ export default function DashboardPage() {
 
               {config ? (
                 <div className="space-y-3 pt-2 border-t-2 border-black/5">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <span className="block font-mono text-[9px] uppercase tracking-widest text-text-muted mb-1">
-                        TCP Mode
-                      </span>
-                      <select
-                        value={config.mihomo.Routing.TCP}
-                        disabled={updatingRouting}
-                        onChange={(e) => handleRoutingSwitch(e.target.value, config.mihomo.Routing.UDP)}
-                        className="w-full rounded-[6px] border-2 border-black bg-background px-2 py-1 font-mono text-xs text-text shadow-[2px_2px_0_#000] focus:outline-none"
-                      >
-                        {["tproxy", "tun", "redirect", "disable"].map((m) => (
-                          <option key={m} value={m}>{m.toUpperCase()}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <span className="block font-mono text-[9px] uppercase tracking-widest text-text-muted mb-1">
-                        UDP Mode
-                      </span>
-                      <select
-                        value={config.mihomo.Routing.UDP}
-                        disabled={updatingRouting}
-                        onChange={(e) => handleRoutingSwitch(config.mihomo.Routing.TCP, e.target.value)}
-                        className="w-full rounded-[6px] border-2 border-black bg-background px-2 py-1 font-mono text-xs text-text shadow-[2px_2px_0_#000] focus:outline-none"
-                      >
-                        {["tproxy", "tun", "disable"].map((m) => (
-                          <option key={m} value={m}>{m.toUpperCase()}</option>
-                        ))}
-                      </select>
-                    </div>
+                  <div>
+                    <span className="block font-mono text-[9px] uppercase tracking-widest text-text-muted mb-1">
+                      Mode (TCP + UDP)
+                    </span>
+                    <select
+                      value={routingModeOf(config.mihomo.Routing)}
+                      disabled={updatingRouting}
+                      onChange={(e) => handleRoutingSwitch(e.target.value as RoutingMode)}
+                      className="w-full rounded-[6px] border-2 border-black bg-background px-2 py-1 font-mono text-xs text-text shadow-[2px_2px_0_#000] focus:outline-none"
+                    >
+                      {ROUTING_MODES.map((m) => (
+                        <option key={m} value={m}>{m.toUpperCase()}</option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               ) : (

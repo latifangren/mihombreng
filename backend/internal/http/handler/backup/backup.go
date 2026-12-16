@@ -121,10 +121,22 @@ func (h *BackupHandler) RestoreBackup(c *gin.Context) {
 		return
 	}
 
+	if file.Size > 100<<20 {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "backup file exceeds 100 MiB limit"})
+		return
+	}
+
 	// Pre-create backup before restore
 	_, _, _ = h.service.CreateBackup("pre-restore")
 
-	tmpFile := filepath.Join(os.TempDir(), file.Filename)
+	// Never use the client-supplied filename as a filesystem path.
+	tmp, err := os.CreateTemp("", "mihombreng-restore-*.tar.gz")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create temp file"})
+		return
+	}
+	tmpFile := tmp.Name()
+	_ = tmp.Close()
 	if err := c.SaveUploadedFile(file, tmpFile); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save uploaded file"})
 		return

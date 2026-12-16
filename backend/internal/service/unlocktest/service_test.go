@@ -25,7 +25,7 @@ func TestServiceHTTP(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		
+
 		targetURL, _ := url.Parse(r.URL.String())
 		director := func(req *http.Request) {
 			req.URL = targetURL
@@ -51,7 +51,7 @@ func TestServiceHTTP(t *testing.T) {
 	}
 
 	service := NewService(cfg, "")
-	
+
 	proxyURL, _ := url.Parse(proxyServer.URL)
 	tempFile, err := os.CreateTemp("", "mihome-test-*.yaml")
 	if err != nil {

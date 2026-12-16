@@ -163,3 +163,19 @@ tail -f /var/log/mihombreng.log
 
 * **Mihombreng Direct Access**: Go to `http://<your-router-ip>:7777`
 * **LuCI Integration**: Log into your OpenWrt Luci panel, and navigate to **Services -> Mihombreng**.
+
+
+## Service triggers and firewall rules
+
+The procd init script (`/etc/init.d/mihombreng`) uses parameterized respawn
+(`respawn 3600 5 5`) and an interface trigger on `wan` up that reloads the
+service with a 15-second debounce, so routing is re-applied after WAN
+reconnects / fw4 reloads without restart storms on interface flaps. There is
+no UCI reload trigger: mihombreng's config is YAML, not UCI.
+
+No static `/etc/nftables.d/` include is shipped, deliberately: the backend
+owns its nftables tables (`mihombreng_tproxy`, `mihombreng_redirect`)
+dynamically per routing mode/config and re-applies them itself (health
+invariant + the wan trigger above). A static include loaded by fw4 would
+duplicate/conflict with those backend-owned tables and could resurrect stale
+rules for a mode that is no longer active.

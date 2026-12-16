@@ -212,7 +212,7 @@ No separate frontend deploy step is needed if you use `make build`. Frontend ass
 
 ### Package install
 
-OpenWrt 24.10 uses `.ipk` packages via `opkg`.
+OpenWrt <= 24.10 uses `.ipk` packages via `opkg`.
 
 ```sh
 scp mihombreng_*.ipk root@openwrt:/tmp/
@@ -223,7 +223,7 @@ OpenWrt 25.12 uses `.apk` packages via `apk`.
 
 ```sh
 scp mihombreng-*.apk root@openwrt:/tmp/
-ssh root@openwrt "apk add /tmp/mihombreng-*.apk"
+ssh root@openwrt "apk add --allow-untrusted /tmp/mihombreng-*.apk"
 ```
 
 Note: dev/PR CI smoke builds use placeholder runtime assets for faster validation. Use full-build artifacts from `master` or manual dispatch for real deployment payloads.
@@ -274,7 +274,7 @@ logging:
 api:
   rate_limit: 100
   timeout: 30
-  enable_swagger: true
+  enable_swagger: false
   auth_token: ""   # API authentication token (empty to disable)
   cors:
     enabled: true
@@ -288,7 +288,7 @@ Mihomo controller settings (local external controller on 127.0.0.1 for zero-expo
 
 ```yaml
 external-controller: 127.0.0.1:9090
-secret: "mihombreng"
+secret: ""  # digenerate acak per-instalasi saat first-run
 ```
 
 App-side API connection matches that local controller config (routed secure proxy):
@@ -296,7 +296,7 @@ App-side API connection matches that local controller config (routed secure prox
 ```yaml
 mihomo:
   api_url: http://127.0.0.1:9090
-  api_secret: mihombreng
+  api_secret: ""  # samakan dengan secret hasil generate first-run
 ```
 
 Note: By binding Mihomo's `external-controller` to `127.0.0.1`, you completely isolate it from external networks, routing all requests securely through Mihombreng's API Reverse Proxy.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +15,10 @@ import (
 
 	proxylib "mihombreng/internal/converter"
 	"mihombreng/pkg/logger"
+	"mihombreng/pkg/safepath"
+	"mihombreng/pkg/ssrfguard"
+
+	"gopkg.in/yaml.v3"
 )
 
 type Subscription struct {
@@ -52,10 +55,22 @@ type UpdateInput struct {
 }
 
 type Service struct {
-	mu          sync.Mutex
-	storePath   string
-	workingDir  string
-	providerDir string
+	mu                sync.Mutex
+	storePath         string
+	workingDir        string
+	providerDir       string
+	allowPrivateFetch bool
+}
+
+// SetAllowPrivateFetch mirrors api.allow_private_fetch from app config.
+func (s *Service) SetAllowPrivateFetch(allow bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.allowPrivateFetch = allow
+}
+
+func (s *Service) fetchOptions() ssrfguard.Options {
+	return ssrfguard.Options{AllowPrivate: s.allowPrivateFetch, Timeout: 30 * time.Second}
 }
 
 func NewService(workingDir string) *Service {
@@ -172,8 +187,9 @@ func (s *Service) Update(id string, input UpdateInput) (*Subscription, error) {
 		return nil, err
 	}
 	if current.ProviderFilename != updated.ProviderFilename {
-		oldPath := filepath.Join(s.providerDir, current.ProviderFilename)
-		_ = os.Remove(oldPath)
+		if oldPath, err := safepath.SafeJoin(s.providerDir, current.ProviderFilename); err == nil {
+			_ = os.Remove(oldPath)
+		}
 	}
 	if err := s.writeProviderFile(updated); err != nil {
 		return nil, err
@@ -201,7 +217,9 @@ func (s *Service) Delete(id string) error {
 	if err := s.save(items); err != nil {
 		return err
 	}
-	_ = os.Remove(filepath.Join(s.providerDir, item.ProviderFilename))
+	if providerPath, err := safepath.SafeJoin(s.providerDir, item.ProviderFilename); err == nil {
+		_ = os.Remove(providerPath)
+	}
 	return nil
 }
 
@@ -249,9 +267,13 @@ func (s *Service) refreshLocked(items []Subscription, id string) (*Subscription,
 	return &item, nil
 }
 
-func (s *Service) fetchProxyCount(url string) (int, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(url)
+func (s *Service) fetchProxyCount(rawURL string) (int, error) {
+	opts := s.fetchOptions()
+	if _, err := opts.ValidateURL(rawURL); err != nil {
+		return 0, fmt.Errorf("invalid subscription URL: %w", err)
+	}
+	client := ssrfguard.NewClient(opts)
+	resp, err := client.Get(rawURL)
 	if err != nil {
 		return 0, fmt.Errorf("failed to fetch subscription: %w", err)
 	}
@@ -259,7 +281,7 @@ func (s *Service) fetchProxyCount(url string) (int, error) {
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("subscription returned status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := ssrfguard.ReadAllLimited(resp.Body, ssrfguard.MaxFetchBytes)
 	if err != nil {
 		return 0, fmt.Errorf("failed to read subscription body: %w", err)
 	}
@@ -270,16 +292,49 @@ func (s *Service) fetchProxyCount(url string) (int, error) {
 	return len(proxies), nil
 }
 
+type providerFile struct {
+	Type        string `yaml:"type"`
+	URL         string `yaml:"url"`
+	Path        string `yaml:"path"`
+	Interval    int    `yaml:"interval"`
+	HealthCheck struct {
+		Enable   bool   `yaml:"enable"`
+		URL      string `yaml:"url"`
+		Interval int    `yaml:"interval"`
+	} `yaml:"health-check"`
+}
+
+// buildProviderYAML marshals instead of string-formatting, so a URL
+// containing newlines or YAML metacharacters cannot inject extra keys.
+func buildProviderYAML(item Subscription) ([]byte, error) {
+	pf := providerFile{
+		Type:     "http",
+		URL:      item.URL,
+		Path:     "./proxy_providers/" + item.ProviderFilename,
+		Interval: item.UpdateInterval,
+	}
+	pf.HealthCheck.Enable = true
+	pf.HealthCheck.URL = "https://cp.cloudflare.com/generate_204"
+	pf.HealthCheck.Interval = 600
+	return yaml.Marshal(pf)
+}
+
 func (s *Service) writeProviderFile(item Subscription) error {
 	if err := os.MkdirAll(s.providerDir, 0755); err != nil {
 		return err
 	}
-	content := fmt.Sprintf("type: http\nurl: %s\npath: ./proxy_providers/%s\ninterval: %d\nhealth-check:\n  enable: true\n  url: https://cp.cloudflare.com/generate_204\n  interval: 600\n",
-		item.URL,
-		item.ProviderFilename,
-		item.UpdateInterval,
-	)
-	return os.WriteFile(filepath.Join(s.providerDir, item.ProviderFilename), []byte(content), 0644)
+	content, err := buildProviderYAML(item)
+	if err != nil {
+		return err
+	}
+	target, err := safepath.SafeJoin(s.providerDir, item.ProviderFilename)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(target, content, 0600); err != nil {
+		return err
+	}
+	return os.Chmod(target, 0600)
 }
 
 func (s *Service) validate(item Subscription, existing []Subscription, selfID string) error {
@@ -289,8 +344,8 @@ func (s *Service) validate(item Subscription, existing []Subscription, selfID st
 	if item.URL == "" {
 		return fmt.Errorf("url is required")
 	}
-	if !strings.HasPrefix(item.URL, "http://") && !strings.HasPrefix(item.URL, "https://") {
-		return fmt.Errorf("url must start with http:// or https://")
+	if _, err := s.fetchOptions().ValidateURL(item.URL); err != nil {
+		return err
 	}
 	if item.ProviderFilename == "" || !strings.HasSuffix(item.ProviderFilename, ".yaml") && !strings.HasSuffix(item.ProviderFilename, ".yml") {
 		return fmt.Errorf("provider filename must end with .yaml or .yml")
@@ -332,7 +387,13 @@ func (s *Service) save(items []Subscription) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.storePath, data, 0644)
+	if err := os.MkdirAll(filepath.Dir(s.storePath), 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(s.storePath, data, 0600); err != nil {
+		return err
+	}
+	return os.Chmod(s.storePath, 0600)
 }
 
 func (s *Service) findIndex(items []Subscription, id string) int {

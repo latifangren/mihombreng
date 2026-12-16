@@ -33,9 +33,11 @@ logging:
   max_backups: 3
   max_age: 28
 api:
-  rate_limit: 100
+  rate_limit: 600
   timeout: 30
   enable_swagger: false
+  # Kosong di default terkemas: token acak digenerate saat first-run dan
+  # ditulis ke config instalasi (0600). Jangan isi token bersama/hardcode.
   auth_token: ""
   cors:
     enabled: true
@@ -68,7 +70,8 @@ backup:
       type: "webdav"
       url: "https://nextcloud.example.com/remote.php/dav/files/username/backups"
       username: "user"
-      password: "password"
+      # Contoh target nonaktif: isi kredensial sendiri, jangan commit password asli.
+      password: ""
       enabled: false
 
 unlock_test:

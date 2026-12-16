@@ -19,8 +19,12 @@ import (
 )
 
 func Setup(r *gin.Engine, mihomoService domain.MihomoService, cfg *config.Config, configPath string, subscriptionService *subdomain.Service) {
-	r.Use(gin.Logger())
+	// Never trust X-Forwarded-For etc.: ClientIP (rate limiting, logs)
+	// must be the real peer unless a proxy is explicitly configured.
+	_ = r.SetTrustedProxies(nil)
+	r.Use(middleware.RedactedLogger())
 	r.Use(gin.Recovery())
+	r.Use(middleware.MaxBodyBytes())
 	r.Use(middleware.CORS(&cfg.API.CORS))
 	r.Use(middleware.RateLimit(cfg.API.RateLimit))
 
@@ -31,12 +35,15 @@ func Setup(r *gin.Engine, mihomoService domain.MihomoService, cfg *config.Config
 	backupHandler := backup.NewBackupHandler(cfg, configPath)
 	converterHandler := converter.NewConverterHandler()
 	dnsHandler := dns.NewDNSHandler()
+	if subscriptionService != nil {
+		subscriptionService.SetAllowPrivateFetch(cfg.API.AllowPrivateFetch)
+	}
 	subscriptionHandler := subhandler.NewHandler(subscriptionService)
 	unlockService := unlockservice.NewService(cfg, configPath)
 	unlockHandler := unlockhandler.NewHandler(unlockService)
 
 	api := r.Group("/api/v1")
-	api.Use(middleware.TokenAuth(cfg.API.AuthToken))
+	api.Use(middleware.TokenAuthFunc(func() string { return cfg.API.AuthToken }))
 	{
 		backupGroup := api.Group("/backup")
 		{

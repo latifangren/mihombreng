@@ -3,7 +3,9 @@ package routing
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"mihombreng/pkg/config"
 )
@@ -96,24 +98,51 @@ func (e errorString) Error() string { return string(e) }
 
 // Regression (live 2026-12-16): AGH bound :::53 answered [::1]:53 and
 // LAN clients but not 127.0.0.1:53 from the router itself; probing
-// only IPv4 loopback painted health red while DNS worked.
+// only IPv4 loopback painted health red while DNS worked. Probing
+// sequentially then made /status wait out the 2s IPv4 timeout before
+// the IPv6 probe succeeded, so Dashboard/Mihomo menus loaded slow.
+// Probes must run concurrently: first success wins.
 func TestAGHProbeFallsBackToIPv6Loopback(t *testing.T) {
 	old := aghProbeAddr
 	defer func() { aghProbeAddr = old }()
 
-	var tried []string
+	var mu sync.Mutex
+	tried := map[string]bool{}
+	release := make(chan struct{})
+	defer close(release)
 	aghProbeAddr = func(addr string) error {
-		tried = append(tried, addr)
+		mu.Lock()
+		tried[addr] = true
+		mu.Unlock()
 		if addr == "[::1]:53" {
 			return nil
 		}
+		// IPv4 probe hangs like the live 2s timeout; aghProbe must
+		// not wait for it once IPv6 has answered.
+		<-release
 		return errAGHDown
 	}
+	start := time.Now()
 	if err := aghProbe(); err != nil {
 		t.Fatalf("aghProbe with ::1 answering: %v", err)
 	}
-	if len(tried) != 2 || tried[0] != "127.0.0.1:53" || tried[1] != "[::1]:53" {
-		t.Fatalf("probe order = %v", tried)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("aghProbe waited on hanging IPv4 probe: %v", elapsed)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		mu.Lock()
+		both := tried["127.0.0.1:53"] && tried["[::1]:53"]
+		mu.Unlock()
+		if both {
+			break
+		}
+		if time.Now().After(deadline) {
+			mu.Lock()
+			defer mu.Unlock()
+			t.Fatalf("both addrs must be probed concurrently, tried = %v", tried)
+		}
+		time.Sleep(time.Millisecond)
 	}
 
 	aghProbeAddr = func(addr string) error { return errAGHDown }

@@ -288,19 +288,33 @@ var aghProbeAddr = func(addr string) error {
 // aghProbe probes AGH on loopback (design §6). Live 2026-12-16: AGH
 // bound :::53 and answered LAN clients and [::1]:53, but probes to
 // 127.0.0.1:53 from the router itself timed out, painting health red
-// while DNS worked. Try IPv4 loopback, then IPv6 loopback; either
-// answering means AGH is up. Mihombreng does not manage AGH; a dead
-// AGH is reported unhealthy with detail, never silently patched.
+// while DNS worked. Probe IPv4 and IPv6 loopback concurrently, first
+// success wins; either answering means AGH is up. Sequential probing
+// made /status wait out the full 2s IPv4 timeout before the IPv6
+// probe succeeded, so Dashboard/Mihomo menus loaded slow while other
+// menus were instant. Mihombreng does not manage AGH; a dead AGH is
+// reported unhealthy with detail, never silently patched.
 var aghProbe = func() error {
-	err4 := aghProbeAddr("127.0.0.1:53")
-	if err4 == nil {
-		return nil
+	addrs := []string{"127.0.0.1:53", "[::1]:53"}
+	type result struct {
+		addr string
+		err  error
 	}
-	err6 := aghProbeAddr("[::1]:53")
-	if err6 == nil {
-		return nil
+	results := make(chan result, len(addrs))
+	for _, addr := range addrs {
+		go func(addr string) {
+			results <- result{addr, aghProbeAddr(addr)}
+		}(addr)
 	}
-	return fmt.Errorf("127.0.0.1:53: %v; [::1]:53: %v", err4, err6)
+	errs := make(map[string]error, len(addrs))
+	for range addrs {
+		r := <-results
+		if r.err == nil {
+			return nil
+		}
+		errs[r.addr] = r.err
+	}
+	return fmt.Errorf("127.0.0.1:53: %v; [::1]:53: %v", errs["127.0.0.1:53"], errs["[::1]:53"])
 }
 
 // AGHAnswering is a post-start health probe only. It must never gate

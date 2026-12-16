@@ -383,18 +383,30 @@ func (n *NftablesService) RoutingInvariant(routingConfig config.RoutingConfig) (
 
 func (n *NftablesService) routingInvariantLocked(routingConfig config.RoutingConfig) (bool, string, bool) {
 	routingConfig, _ = routingConfig.Normalized()
-	if routingConfig.TCP == config.RoutingModeTUN || routingConfig.UDP == config.RoutingModeTUN {
+	mode, _ := config.NormalizeRouting(routingConfig)
+	switch mode {
+	case config.RoutingModeTUN:
 		dev := routingConfig.TunDevice
 		if dev == "" {
 			dev = "Meta"
 		}
-		if _, err := netlink.LinkByName(dev); err != nil {
+		if _, err := linkByName(dev); err != nil {
 			return false, fmt.Sprintf("tun-interface-missing: %s", dev), true
 		}
+		if ok, detail, checkable := tunAutoRouteInvariant(dev); !ok {
+			return ok, detail, checkable
+		}
 		// Interface existing is not enough on OpenWrt: fw4 must accept
-		// LAN forwarding into it (the 2026-12-16 no-internet incident
-		// had a healthy interface and rejected forwarding).
+		// LAN forwarding into it (2026-12-16 incident).
 		if ok, detail, checkable := tunZoneInvariant(dev); !ok {
+			return ok, detail, checkable
+		}
+	case config.RoutingModeTProxy:
+		if ok, detail, checkable := n.tproxyInvariant(routingConfig); !ok {
+			return ok, detail, checkable
+		}
+	case config.RoutingModeDisable:
+		if ok, detail, checkable := n.disableInvariant(routingConfig); !ok {
 			return ok, detail, checkable
 		}
 	}
@@ -402,14 +414,8 @@ func (n *NftablesService) routingInvariantLocked(routingConfig config.RoutingCon
 		if ok, detail, checkable := dhcpOption6Invariant(); !ok {
 			return ok, detail, checkable
 		}
-	}
-	if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
-		exists, err := ownTableExists("mihombreng_tproxy")
-		if err != nil {
-			return false, fmt.Sprintf("cannot inspect nftables: %v", err), false
-		}
-		if !exists {
-			return false, "nft table mihombreng_tproxy missing", true
+		if ok, detail, checkable := aghAnsweringInvariant(); !ok {
+			return ok, detail, checkable
 		}
 	}
 	return true, "", true
@@ -558,7 +564,7 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 		zoneOK, _, _ := tunZoneInvariant(tunDev)
 		statusMap["fw4_zone"] = zoneOK
 
-		statusMap["fakeip"] = true
+		statusMap["bypass_applied"] = false // bypass lists do not apply in TUN (auto-route owns routing)
 	} else if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
 		statusMap["mode"] = "tproxy"
 
@@ -600,10 +606,24 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 		statusMap["nftables"] = nftTableExists
 		statusMap["bypass_sets"] = rfcSetsLoaded
 
-		// port: check port 7894 listening or configured
-		statusMap["port"] = true
-		statusMap["traffic"] = true
+		port := routingConfig.TProxyPort
+		if port == 0 {
+			port = 7894
+		}
+		statusMap["port"] = portListening(port)
 	}
 
+	mode, _ := config.NormalizeRouting(routingConfig)
+	if _, present := statusMap["mode"]; !present {
+		statusMap["mode"] = string(mode)
+	}
+	statusMap["desired_mode"] = string(mode)
+	statusMap["desired_agh_front"] = routingConfig.AGHFront
+	statusMap["installed"] = n.InstalledRoutingState()
+	if ok, detail, checkable := n.RoutingInvariant(routingConfig); true {
+		statusMap["invariant_ok"] = ok
+		statusMap["invariant_detail"] = detail
+		statusMap["invariant_checkable"] = checkable
+	}
 	return statusMap
 }

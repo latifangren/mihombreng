@@ -2,9 +2,11 @@ package routing
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"mihombreng/pkg/logger"
 )
@@ -253,4 +255,41 @@ func dhcpOption6Invariant() (bool, string, bool) {
 		return true, "", true
 	}
 	return false, "dhcp-dns-option-missing: dnsmasq not on :53 and dhcp.lan has no option 6 (clients get no DNS server)", true
+}
+
+// aghAnsweringInvariant probes AGH on 127.0.0.1:53 with a real DNS
+// query (design §6). Mihombreng does not manage AGH; a dead AGH is
+// reported as unhealthy with detail, never silently patched.
+var aghProbe = func() error {
+	conn, err := net.DialTimeout("udp", "127.0.0.1:53", 2*time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	// Minimal DNS query: example.com A, RD set.
+	query := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
+		0x00, 0x01, 0x00, 0x01,
+	}
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write(query); err != nil {
+		return err
+	}
+	buf := make([]byte, 512)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return err
+	}
+	if n < 12 || buf[0] != 0x12 || buf[1] != 0x34 {
+		return fmt.Errorf("invalid DNS response from 127.0.0.1:53")
+	}
+	return nil
+}
+
+func aghAnsweringInvariant() (bool, string, bool) {
+	if err := aghProbe(); err != nil {
+		return false, fmt.Sprintf("agh-not-answering: AdGuard Home on 127.0.0.1:53 did not answer DNS probe: %v", err), true
+	}
+	return true, "", true
 }

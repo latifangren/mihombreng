@@ -863,11 +863,33 @@ func (s *MihomoService) startRoutingHealthCheck() {
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		// Fast TUN device watcher: core restart recreates the device;
+		// detect disappearance/reappearance within seconds instead of
+		// waiting for the health tick (Nikki hotplug lesson).
+		watch := time.NewTicker(2 * time.Second)
+		defer watch.Stop()
+		tunWasPresent := true
 		s.checkRoutingHealth()
 		for {
 			select {
 			case <-ticker.C:
 				s.checkRoutingHealth()
+			case <-watch.C:
+				cfg := s.cfgSnapshot()
+				if cfg.Routing.TCP != config.RoutingModeTUN {
+					continue
+				}
+				dev := cfg.Routing.TunDevice
+				if dev == "" {
+					dev = "Meta"
+				}
+				_, err := netlink.LinkByName(dev)
+				present := err == nil
+				if present != tunWasPresent {
+					tunWasPresent = present
+					logger.Warnf("TUN device %s presence changed: present=%v; checking routing health", dev, present)
+					s.checkRoutingHealth()
+				}
 			case <-stopChan:
 				return
 			}
@@ -983,7 +1005,7 @@ func (s *MihomoService) maybeReapplyRouting(cfg config.MihomoConfig, detail stri
 	// A missing TUN interface cannot be fixed by re-applying our rules —
 	// Mihomo auto-route owns it. Only a core restart helps, and only when
 	// the user opted into restart-on-routing-failure.
-	if strings.HasPrefix(detail, "tun-interface-missing") {
+	if strings.HasPrefix(detail, "tun-interface-missing") || strings.HasPrefix(detail, "tun-auto-route-missing") {
 		if cfg.AutoRestart && cfg.AutoRestartOpts.OnRoutingFailure {
 			logger.Warn("TUN interface missing; restarting core (OnRoutingFailure)")
 			if err := s.restartLocked(cfg, false); err != nil {
@@ -994,9 +1016,11 @@ func (s *MihomoService) maybeReapplyRouting(cfg config.MihomoConfig, detail stri
 		}
 		return
 	}
-	logger.Info("Re-applying routing after invariant violation")
-	if err := s.nftablesService.SetupRouting(s.routingWithCorePorts(cfg)); err != nil {
-		logger.Errorf("Routing re-apply failed: %v", err)
+	// Precise repair: only the state named by the invariant detail,
+	// no cleanup-first blackhole window (design stage 5).
+	logger.Infof("Repairing routing after invariant violation: %s", detail)
+	if err := s.nftablesService.RepairRouting(s.routingWithCorePorts(cfg), detail); err != nil {
+		logger.Errorf("Routing repair failed: %v", err)
 	}
 }
 

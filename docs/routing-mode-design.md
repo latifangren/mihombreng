@@ -1,6 +1,6 @@
 # Desain Mode Routing Mihombreng
 
-Status: rencana (belum diimplementasikan di luar yang ditandai "sudah ada").
+Status: tahap 1-5 terimplementasi (commit per tahap di branch fix/openwrt-function); tahap 6 live-test matriks di router belum — lihat scripts/live-routing-matrix.sh.
 Basis kode: branch `fix/openwrt-function` @ `4dd5b84`.
 Bahasa: dokumen desain, bukan janji rilis.
 

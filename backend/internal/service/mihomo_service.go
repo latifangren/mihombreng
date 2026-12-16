@@ -468,6 +468,9 @@ func (s *MihomoService) startLocked(resetCrash bool) error {
 	if err := s.adjustMihomoConfig(cfg); err != nil {
 		return fmt.Errorf("failed to adjust mihomo config: %w", err)
 	}
+	if err := s.preflightCoreConfig(cfg); err != nil {
+		return err
+	}
 	if cfg.LogFile != "" {
 		if err := os.Remove(cfg.LogFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			logger.Warnf("Failed to clear old log file: %v", err)
@@ -702,6 +705,10 @@ func (s *MihomoService) adjustMihomoConfig(cfg config.MihomoConfig) error {
 		}
 	} else {
 		out = ensureTUNDisabled(out)
+	}
+	if cfg.Routing.TCP == config.RoutingModeTProxy {
+		out = ensureTopLevelKey(out, "tproxy-port", "7894")
+		out = ensureTopLevelKey(out, "routing-mark", "256")
 	}
 	out = applyAGHFrontDNSHijack(out, cfg)
 	if out == string(data) {
@@ -1132,4 +1139,31 @@ func (s *MihomoService) routingWithCorePorts(cfg config.MihomoConfig) config.Rou
 		routing.TProxyPort, routing.DNSPort = corePorts(string(data))
 	}
 	return routing
+}
+
+// ensureTopLevelKey sets a top-level scalar key in core YAML.
+func ensureTopLevelKey(cfgText, key, value string) string {
+	lines := strings.Split(cfgText, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, key+":") {
+			lines[i] = key + ": " + value
+			return strings.Join(lines, "\n")
+		}
+	}
+	return key + ": " + value + "\n" + cfgText
+}
+
+// preflightCoreConfig runs `mihomo -t` on the adjusted config before
+// any state changes (design §5 step 3). A core binary that does not
+// support -t (very old) is reported, not silently skipped, unless it
+// is missing entirely (start will fail with a clearer error).
+func (s *MihomoService) preflightCoreConfig(cfg config.MihomoConfig) error {
+	if _, err := os.Stat(cfg.CorePath); err != nil {
+		return nil
+	}
+	out, err := exec.Command(cfg.CorePath, "-t", "-d", cfg.WorkingDir, "-f", cfg.ConfigPath).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("preflight: core config test failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

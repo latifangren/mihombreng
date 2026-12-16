@@ -464,6 +464,24 @@ func (n *NftablesService) ValidateRouting(routingConfig config.RoutingConfig) (b
 			}
 		}
 
+		// OpenWrt kernel modules for TProxy.
+		if isOpenWrt() {
+			for _, mod := range []string{"nft_tproxy", "nft_socket"} {
+				if _, err := os.Stat("/sys/module/" + mod); err != nil {
+					issues = append(issues, fmt.Sprintf("kernel module %s not loaded (install kmod-%s)", mod, strings.ReplaceAll(mod, "_", "-")))
+				}
+			}
+		}
+		// Mark/table conflict: a foreign rule mark 0x80 to another table.
+		if rules, err := ruleList(syscall.AF_INET); err == nil {
+			for _, r := range rules {
+				if r.Mark == 0x80 && r.Table != 80 {
+					valid = false
+					issues = append(issues, fmt.Sprintf("ip rule mark 0x80 already used for table %d (TProxy needs table 80)", r.Table))
+				}
+			}
+		}
+
 		// Check if 'lo' interface exists
 		_, err = netlink.LinkByName("lo")
 		if err != nil {

@@ -67,6 +67,7 @@ func newTestService(t *testing.T) (svc *MihomoService, dir, countFile, crashFile
 	termFile = filepath.Join(dir, "term")
 	corePath := filepath.Join(dir, "fake-mihomo")
 	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "-t" ]; then exit 0; fi
 echo start >> %q
 if [ -f %q ]; then exit 1; fi
 trap 'echo term >> %q; exit 0' TERM
@@ -387,5 +388,32 @@ func TestCorePortsParse(t *testing.T) {
 	tp, dns = corePorts("mixed-port: 7890\n")
 	if tp != 0 || dns != 0 {
 		t.Fatalf("absent ports must be 0, got %d/%d", tp, dns)
+	}
+}
+
+func TestPreflightRejectsBadCoreConfigBeforeStart(t *testing.T) {
+	svc, dir, countFile, _, _ := newTestService(t)
+	// Replace fake core with one whose -t fails.
+	bad := filepath.Join(dir, "bad-mihomo")
+	if err := os.WriteFile(bad, []byte("#!/bin/sh\nif [ \"$1\" = \"-t\" ]; then echo 'config error' >&2; exit 1; fi\nwhile true; do sleep 1; done\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	svc.appConfig.Mihomo.CorePath = bad
+	if err := svc.Start(); err == nil || !strings.Contains(err.Error(), "preflight") {
+		t.Fatalf("Start must fail at preflight, got %v", err)
+	}
+	if countStarts(t, countFile) != 0 {
+		t.Fatal("core must not start when preflight fails")
+	}
+}
+
+func TestEnsureTopLevelKeyAlignsTProxy(t *testing.T) {
+	out := ensureTopLevelKey("tproxy-port: 7895\nmixed-port: 7890\n", "tproxy-port", "7894")
+	if !strings.Contains(out, "tproxy-port: 7894") || strings.Contains(out, "7895") {
+		t.Fatalf("tproxy-port not aligned:\n%s", out)
+	}
+	out = ensureTopLevelKey("mixed-port: 7890\n", "routing-mark", "256")
+	if !strings.HasPrefix(out, "routing-mark: 256\n") {
+		t.Fatalf("routing-mark not prepended:\n%s", out)
 	}
 }

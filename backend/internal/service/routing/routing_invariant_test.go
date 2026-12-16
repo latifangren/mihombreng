@@ -93,3 +93,43 @@ var errAGHDown = errorString("i/o timeout")
 type errorString string
 
 func (e errorString) Error() string { return string(e) }
+
+// Regression (live 2026-12-16): AGH bound :::53 answered [::1]:53 and
+// LAN clients but not 127.0.0.1:53 from the router itself; probing
+// only IPv4 loopback painted health red while DNS worked.
+func TestAGHProbeFallsBackToIPv6Loopback(t *testing.T) {
+	old := aghProbeAddr
+	defer func() { aghProbeAddr = old }()
+
+	var tried []string
+	aghProbeAddr = func(addr string) error {
+		tried = append(tried, addr)
+		if addr == "[::1]:53" {
+			return nil
+		}
+		return errAGHDown
+	}
+	if err := aghProbe(); err != nil {
+		t.Fatalf("aghProbe with ::1 answering: %v", err)
+	}
+	if len(tried) != 2 || tried[0] != "127.0.0.1:53" || tried[1] != "[::1]:53" {
+		t.Fatalf("probe order = %v", tried)
+	}
+
+	aghProbeAddr = func(addr string) error { return errAGHDown }
+	err := aghProbe()
+	if err == nil || !strings.Contains(err.Error(), "127.0.0.1:53") || !strings.Contains(err.Error(), "[::1]:53") {
+		t.Fatalf("both-down detail must mention both addrs: %v", err)
+	}
+}
+
+// Bypass lists do not apply in TUN; health must omit the key instead
+// of reporting false, which the UI renders as a red chip.
+func TestHealthDetailsTUNOmitsBypassApplied(t *testing.T) {
+	details := NewNftablesService().GetHealthDetails(config.RoutingConfig{
+		TCP: config.RoutingModeTUN, UDP: config.RoutingModeTUN,
+	})
+	if _, present := details["bypass_applied"]; present {
+		t.Fatalf("bypass_applied must be absent (not-applicable) in TUN: %v", details["bypass_applied"])
+	}
+}

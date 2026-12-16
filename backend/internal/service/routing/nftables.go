@@ -586,7 +586,9 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 		zoneOK, _, _ := tunZoneInvariant(tunDev)
 		statusMap["fw4_zone"] = zoneOK
 
-		statusMap["bypass_applied"] = false // bypass lists do not apply in TUN (auto-route owns routing)
+		// No bypass_applied key in TUN: bypass lists do not apply
+		// (auto-route owns routing), and a false boolean renders as a
+		// red health chip for a component that is not applicable.
 	} else if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
 		statusMap["mode"] = "tproxy"
 

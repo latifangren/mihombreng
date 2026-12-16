@@ -257,11 +257,9 @@ func dhcpOption6Invariant() (bool, string, bool) {
 	return false, "dhcp-dns-option-missing: dnsmasq not on :53 and dhcp.lan has no option 6 (clients get no DNS server)", true
 }
 
-// aghProbe probes AGH on 127.0.0.1:53 with a real DNS query
-// (design §6). Mihombreng does not manage AGH; a dead AGH is
-// reported as unhealthy with detail, never silently patched.
-var aghProbe = func() error {
-	conn, err := net.DialTimeout("udp", "127.0.0.1:53", 2*time.Second)
+// aghProbeAddr probes one AGH address with a real DNS query.
+var aghProbeAddr = func(addr string) error {
+	conn, err := net.DialTimeout("udp", addr, 2*time.Second)
 	if err != nil {
 		return err
 	}
@@ -282,9 +280,27 @@ var aghProbe = func() error {
 		return err
 	}
 	if n < 12 || buf[0] != 0x12 || buf[1] != 0x34 {
-		return fmt.Errorf("invalid DNS response from 127.0.0.1:53")
+		return fmt.Errorf("invalid DNS response from %s", addr)
 	}
 	return nil
+}
+
+// aghProbe probes AGH on loopback (design §6). Live 2026-12-16: AGH
+// bound :::53 and answered LAN clients and [::1]:53, but probes to
+// 127.0.0.1:53 from the router itself timed out, painting health red
+// while DNS worked. Try IPv4 loopback, then IPv6 loopback; either
+// answering means AGH is up. Mihombreng does not manage AGH; a dead
+// AGH is reported unhealthy with detail, never silently patched.
+var aghProbe = func() error {
+	err4 := aghProbeAddr("127.0.0.1:53")
+	if err4 == nil {
+		return nil
+	}
+	err6 := aghProbeAddr("[::1]:53")
+	if err6 == nil {
+		return nil
+	}
+	return fmt.Errorf("127.0.0.1:53: %v; [::1]:53: %v", err4, err6)
 }
 
 // AGHAnswering is a post-start health probe only. It must never gate
@@ -293,7 +309,7 @@ var aghProbe = func() error {
 // gating setup on it deadlocks core start (live 2026-12-16).
 func (n *NftablesService) AGHAnswering() (bool, string) {
 	if err := aghProbe(); err != nil {
-		return false, fmt.Sprintf("agh-not-answering: AdGuard Home on 127.0.0.1:53 did not answer DNS probe: %v", err)
+		return false, fmt.Sprintf("agh-not-answering: AdGuard Home on loopback :53 did not answer DNS probe: %v", err)
 	}
 	return true, ""
 }

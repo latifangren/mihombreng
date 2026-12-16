@@ -23,7 +23,7 @@ type NftablesService interface {
 	// RepairRouting fixes only the state named by an invariant detail
 	// prefix (precise self-healing, no cleanup-first).
 	RepairRouting(routingConfig config.RoutingConfig, detail string) error
-	// AGHAnswering probes AdGuard Home on 127.0.0.1:53. Post-start
+	// AGHAnswering probes AdGuard Home on loopback :53 (127.0.0.1, then [::1]). Post-start
 	// health only: AGH's upstream is the core DNS port, so it cannot
 	// answer before the core runs and must never gate setup.
 	AGHAnswering() (ok bool, detail string)

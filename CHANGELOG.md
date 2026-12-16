@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.8] - 2026-12-16
+
 ### Added
 - **Routing mode design implemented (stages 1-5, `docs/routing-mode-design.md`)**: mode switching is a transaction (desired/installed/healthy state recorded + persisted, cleanup error aborts, final invariant mandatory, rollback restores the full previous config); honest per-mode invariants (TUN auto-route table 2022 + fw4 zone, TProxy table/chains/policy rule/local route/core port/bridge sysctl, Disable negative invariant, no hardcoded health fields); AGH-front as an orthogonal dimension (TProxy DNS chain respects it, DNS port from core config, `dns-hijack` restored when AGH-front is turned off, DHCP option 6 also in Disable mode, AGH answering probe); preflight (`mihomo -t` before start, `tproxy-port`/`routing-mark` aligned, OpenWrt kmod + mark-conflict checks, policy-routing errors returned); precise self-healing (repair only the state named by the invariant, fast TUN device watcher, installed-vs-desired in health details, AGH-front toggle + TUN bypass warning in Settings). Stage 6 live matrix on router remains: `scripts/live-routing-matrix.sh`.
 

@@ -159,7 +159,8 @@ Examples of current OpenWrt SDK arch names:
 |--------------|---------|-------------|
 | x86_64 | amd64 | amd64 |
 | aarch64_generic | arm64 | arm64 |
-| arm_cortex-a7 | arm | armv7 |
+| arm_cortex-a7 / arm_cortex-a9 | arm (GO_ARM=5) | armv5 |
+| arm_cortex-a15_neon-vfpv4 | arm (GO_ARM=7) | armv7 |
 | mips_24kc | mips | mips-softfloat |
 
 ## Dependencies

@@ -152,7 +152,7 @@ define Build/Compile
 		echo "$(SHA256_METACUBEXD)  $(PKG_BUILD_DIR)/metacubexd.tgz" | sha256sum -c - && \
 		mkdir -p $(PKG_BUILD_DIR)/ui/metacubexd && \
 		tar --no-same-owner -xzf $(PKG_BUILD_DIR)/metacubexd.tgz -C $(PKG_BUILD_DIR)/ui/metacubexd && \
-		rm $(PKG_BUILD_DIR)/metacubexd.tgz && \
+		rm $(PKG_BUILD_DIR)/metacubexd.tgz; \
 	fi
 
 endef

@@ -10,9 +10,9 @@ ARCH=""
 BUILD_DIR=""
 # Aset pihak ketiga dipin versi + sha256, diverifikasi SEBELUM unpack;
 # mismatch = build gagal keras. Update hash: docs/openwrt/03-build-system.md.
-# Geo upstream hanya rilis rolling 'latest' -> pin efektif = sha256 (2026-12-16).
+# Geo dipin commit immutable branch 'release' meta-rules-dat (GEO_COMMIT) + sha256.
 MIHOMO_VERSION="v1.19.35"
-GEO_VERSION="latest"
+GEO_COMMIT="cb89c024b7c3158f33889bef9ca569b0ac2c0eeb"
 ZASHBOARD_VERSION="v3.30.0"
 METACUBEXD_VERSION="v1.280.2"
 SHA256_AMD64_V1="9380a643f794c115f4ac25ee6a78267e88992290222dea2b3e3523ae5e622ccb"
@@ -24,8 +24,8 @@ SHA256_MIPSLE_SOFTFLOAT="3637b2b72c87cd38a5769ea01214226893e115bfd91af817f2e07f7
 SHA256_386="139ca52dd4514cbe27e49643885005e82058e9a52ec966d71ee4bf971a901423"
 SHA256_GEO_COUNTRY_MMDB="c03dce77031b24ae3fe1aa1c2206cedf8cbbbd0b563002f6e83f71d72a8584aa"
 SHA256_GEO_GEOIP_DAT="51f2d65dc6427334235b09e1477963c087241d25f0c16bbf9da744d1f4b51013"
-SHA256_GEO_GEOSITE_DAT="39938593b6cbc7b143daf4ab057a3576fe01a77f0d7b140def3f9f96e182b1b2"
-SHA256_GEO_GEOIP_METADB="4d71e52bd50b84b0a4e53c75ae237816f35c3b769b1de6ad79221d46f6f70887"
+SHA256_GEO_GEOSITE_DAT="3f8b92242820a1a3a21c5f6f6b826bbf5164c492120d7eb4555a3e5f06f67401"
+SHA256_GEO_GEOIP_METADB="d86a5b7c669dc1563a7bae8bf34168bd01024d2ff18f919e9a416027bc8e610a"
 SHA256_ZASHBOARD="1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7"
 SHA256_METACUBEXD="feeae9a2fbd9fe63cb7ce9aafc009e4ddfc2fb51fedbb552848d827c4caec565"
 
@@ -162,14 +162,14 @@ chmod +x "$BUILD_DIR/mihomo"
 # ── Download Assets ─────────────────────────────────────────
 
 echo "[6/6] Downloading assets (pinned sha256)..."
-# GeoIP (rilis rolling 'latest', dipin sha256)
-wget -q -O "$BUILD_DIR/country.mmdb" "https://github.com/MetaCubeX/meta-rules-dat/releases/download/$GEO_VERSION/country.mmdb"
+# GeoIP (commit GEO_COMMIT meta-rules-dat, dipin sha256)
+wget -q -O "$BUILD_DIR/country.mmdb" "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$GEO_COMMIT/country.mmdb"
 verify_sha256 "$BUILD_DIR/country.mmdb" "$SHA256_GEO_COUNTRY_MMDB"
-wget -q -O "$BUILD_DIR/geoip.dat" "https://github.com/MetaCubeX/meta-rules-dat/releases/download/$GEO_VERSION/geoip.dat"
+wget -q -O "$BUILD_DIR/geoip.dat" "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$GEO_COMMIT/geoip.dat"
 verify_sha256 "$BUILD_DIR/geoip.dat" "$SHA256_GEO_GEOIP_DAT"
-wget -q -O "$BUILD_DIR/geosite.dat" "https://github.com/MetaCubeX/meta-rules-dat/releases/download/$GEO_VERSION/geosite.dat"
+wget -q -O "$BUILD_DIR/geosite.dat" "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$GEO_COMMIT/geosite.dat"
 verify_sha256 "$BUILD_DIR/geosite.dat" "$SHA256_GEO_GEOSITE_DAT"
-wget -q -O "$BUILD_DIR/geoip.metadb" "https://github.com/MetaCubeX/meta-rules-dat/releases/download/$GEO_VERSION/geoip.metadb"
+wget -q -O "$BUILD_DIR/geoip.metadb" "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$GEO_COMMIT/geoip.metadb"
 verify_sha256 "$BUILD_DIR/geoip.metadb" "$SHA256_GEO_GEOIP_METADB"
 
 # UI Assets

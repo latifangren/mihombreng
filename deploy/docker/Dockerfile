@@ -30,19 +30,19 @@ RUN apk add --no-cache wget curl unzip tar gzip
 WORKDIR /downloads
 
 ARG MIHOMO_VERSION=v1.19.35
-ARG GEO_VERSION=latest
+ARG GEO_COMMIT=cb89c024b7c3158f33889bef9ca569b0ac2c0eeb
 ARG ZASHBOARD_VERSION=v3.30.0
 ARG METACUBEXD_VERSION=v1.280.2
 ARG YACD_COMMIT=2d67ebfab3a8cd6cda6bd938366565d457f34768
 # Pin sha256 aset (verifikasi sebelum unpack, mismatch = build gagal).
-# Update: docs/openwrt/03-build-system.md. Geo rolling 'latest' dipin sha256.
+# Update: docs/openwrt/03-build-system.md. Geo dipin commit GEO_COMMIT + sha256.
 ARG SHA256_AMD64_V1=9380a643f794c115f4ac25ee6a78267e88992290222dea2b3e3523ae5e622ccb
 ARG SHA256_ARM64=c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94
 ARG SHA256_ARMV7=d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68
 ARG SHA256_GEO_COUNTRY_MMDB=c03dce77031b24ae3fe1aa1c2206cedf8cbbbd0b563002f6e83f71d72a8584aa
 ARG SHA256_GEO_GEOIP_DAT=51f2d65dc6427334235b09e1477963c087241d25f0c16bbf9da744d1f4b51013
-ARG SHA256_GEO_GEOSITE_DAT=39938593b6cbc7b143daf4ab057a3576fe01a77f0d7b140def3f9f96e182b1b2
-ARG SHA256_GEO_GEOIP_METADB=4d71e52bd50b84b0a4e53c75ae237816f35c3b769b1de6ad79221d46f6f70887
+ARG SHA256_GEO_GEOSITE_DAT=3f8b92242820a1a3a21c5f6f6b826bbf5164c492120d7eb4555a3e5f06f67401
+ARG SHA256_GEO_GEOIP_METADB=d86a5b7c669dc1563a7bae8bf34168bd01024d2ff18f919e9a416027bc8e610a
 ARG SHA256_ZASHBOARD=1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7
 ARG SHA256_METACUBEXD=feeae9a2fbd9fe63cb7ce9aafc009e4ddfc2fb51fedbb552848d827c4caec565
 ARG SHA256_YACD=d11fc561f7ee1fd3de107534a885bdf15d2e2c68c4620e46055f1dc72eaeb034
@@ -59,13 +59,13 @@ RUN case ${TARGETARCH} in \
     gunzip mihomo.gz && \
     chmod +x mihomo
 
-RUN wget -q -O country.mmdb "https://github.com/MetaCubeX/meta-rules-dat/releases/download/${GEO_VERSION}/country.mmdb" && \
+RUN wget -q -O country.mmdb "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/${GEO_COMMIT}/country.mmdb" && \
     echo "${SHA256_GEO_COUNTRY_MMDB}  country.mmdb" | sha256sum -c - && \
-    wget -q -O geoip.dat "https://github.com/MetaCubeX/meta-rules-dat/releases/download/${GEO_VERSION}/geoip.dat" && \
+    wget -q -O geoip.dat "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/${GEO_COMMIT}/geoip.dat" && \
     echo "${SHA256_GEO_GEOIP_DAT}  geoip.dat" | sha256sum -c - && \
-    wget -q -O geosite.dat "https://github.com/MetaCubeX/meta-rules-dat/releases/download/${GEO_VERSION}/geosite.dat" && \
+    wget -q -O geosite.dat "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/${GEO_COMMIT}/geosite.dat" && \
     echo "${SHA256_GEO_GEOSITE_DAT}  geosite.dat" | sha256sum -c - && \
-    wget -q -O geoip.metadb "https://github.com/MetaCubeX/meta-rules-dat/releases/download/${GEO_VERSION}/geoip.metadb" && \
+    wget -q -O geoip.metadb "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/${GEO_COMMIT}/geoip.metadb" && \
     echo "${SHA256_GEO_GEOIP_METADB}  geoip.metadb" | sha256sum -c -
 
 RUN mkdir -p ui/zashboard ui/metacubexd ui/yacd

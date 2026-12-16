@@ -21,6 +21,7 @@ type fakeRouting struct {
 	cleanups  int
 	setupErr  error
 	invariant func(config.RoutingConfig) (bool, string, bool)
+	aghErr    string
 }
 
 func (f *fakeRouting) SetupRouting(rc config.RoutingConfig) error {
@@ -49,6 +50,12 @@ func (f *fakeRouting) InstalledRoutingState() map[string]interface{} {
 	return map[string]interface{}{"present": false}
 }
 func (f *fakeRouting) RepairRouting(config.RoutingConfig, string) error { return nil }
+func (f *fakeRouting) AGHAnswering() (bool, string) {
+	if f.aghErr != "" {
+		return false, f.aghErr
+	}
+	return true, ""
+}
 func (f *fakeRouting) RoutingInvariant(rc config.RoutingConfig) (bool, string, bool) {
 	if f.invariant != nil {
 		return f.invariant(rc)

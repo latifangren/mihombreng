@@ -414,9 +414,13 @@ func (n *NftablesService) routingInvariantLocked(routingConfig config.RoutingCon
 		if ok, detail, checkable := dhcpOption6Invariant(); !ok {
 			return ok, detail, checkable
 		}
-		if ok, detail, checkable := aghAnsweringInvariant(); !ok {
-			return ok, detail, checkable
-		}
+		// NOTE: the AGH answering probe is deliberately NOT part of
+		// this invariant. AGH's upstream is Mihomo's DNS port, which
+		// only exists after the core starts, and the core only starts
+		// after SetupRouting's final invariant passes — gating setup
+		// on AGH answering deadlocks (live 2026-12-16: probe timeout,
+		// rollback removed the TUN zone, core never started). AGH
+		// health is reported post-start via AGHAnswering/GetHealthDetails.
 	}
 	return true, "", true
 }
@@ -642,6 +646,13 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 		statusMap["invariant_ok"] = ok
 		statusMap["invariant_detail"] = detail
 		statusMap["invariant_checkable"] = checkable
+	}
+	if routingConfig.AGHFront {
+		// Post-start health only: a dead AGH turns health red but must
+		// never block core start (see routingInvariantLocked).
+		aghOK, aghDetail := n.AGHAnswering()
+		statusMap["agh_answering"] = aghOK
+		statusMap["agh_detail"] = aghDetail
 	}
 	return statusMap
 }

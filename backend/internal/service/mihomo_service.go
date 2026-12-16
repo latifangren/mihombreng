@@ -972,6 +972,16 @@ func (s *MihomoService) checkRoutingHealth() {
 		}
 	}
 
+	if ok && cfg.Routing.AGHFront {
+		// Core is running here, so AGH's upstream exists and the probe
+		// is meaningful. Dead AGH = health red, never a routing repair
+		// and never a setup gate (deadlock, live 2026-12-16).
+		if aghOK, aghDetail := s.nftablesService.AGHAnswering(); !aghOK {
+			logger.Warnf("AGH health probe failed: %s", aghDetail)
+			s.setHealth(false, aghDetail, latency)
+			return
+		}
+	}
 	if ok {
 		s.setHealth(true, latencyNote, latency)
 		return

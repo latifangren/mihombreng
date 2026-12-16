@@ -53,3 +53,43 @@ func TestTUNLegacyCleanupDoesNotRequireRoot(t *testing.T) {
 		t.Logf("legacy cleanup error (expected without CAP_NET_ADMIN): %v", err)
 	}
 }
+
+// Regression (live 2026-12-16): agh_front=true deadlocked core start
+// because the final SetupRouting invariant probed AGH, whose upstream
+// is Mihomo's DNS port that does not exist until the core starts.
+// The probe must never gate the routing invariant / mode transaction.
+func TestRoutingInvariantAGHFrontDoesNotProbeAGH(t *testing.T) {
+	old := aghProbe
+	aghProbe = func() error { return errAGHDown }
+	defer func() { aghProbe = old }()
+
+	n := NewNftablesService()
+	// Disable invariant may be uncheckable without nftables access in
+	// the test env; what matters is it never fails on the AGH probe.
+	_, detail, _ := n.RoutingInvariant(config.RoutingConfig{
+		TCP: config.RoutingModeDisable, UDP: config.RoutingModeDisable, AGHFront: true,
+	})
+	if strings.HasPrefix(detail, "agh-not-answering") {
+		t.Fatalf("invariant must not gate on AGH probe: detail=%q", detail)
+	}
+	// Post-start health still reports the dead AGH.
+	aghOK, aghDetail := n.AGHAnswering()
+	if aghOK || !strings.HasPrefix(aghDetail, "agh-not-answering") {
+		t.Fatalf("AGHAnswering ok=%v detail=%q", aghOK, aghDetail)
+	}
+	details := n.GetHealthDetails(config.RoutingConfig{
+		TCP: config.RoutingModeDisable, UDP: config.RoutingModeDisable, AGHFront: true,
+	})
+	if details["agh_answering"] != false {
+		t.Fatalf("health details agh_answering=%v", details["agh_answering"])
+	}
+	if d, _ := details["invariant_detail"].(string); strings.HasPrefix(d, "agh-not-answering") {
+		t.Fatalf("health invariant_detail must not be AGH probe: %q", d)
+	}
+}
+
+var errAGHDown = errorString("i/o timeout")
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }

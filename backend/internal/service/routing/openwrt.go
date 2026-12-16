@@ -257,8 +257,8 @@ func dhcpOption6Invariant() (bool, string, bool) {
 	return false, "dhcp-dns-option-missing: dnsmasq not on :53 and dhcp.lan has no option 6 (clients get no DNS server)", true
 }
 
-// aghAnsweringInvariant probes AGH on 127.0.0.1:53 with a real DNS
-// query (design §6). Mihombreng does not manage AGH; a dead AGH is
+// aghProbe probes AGH on 127.0.0.1:53 with a real DNS query
+// (design §6). Mihombreng does not manage AGH; a dead AGH is
 // reported as unhealthy with detail, never silently patched.
 var aghProbe = func() error {
 	conn, err := net.DialTimeout("udp", "127.0.0.1:53", 2*time.Second)
@@ -287,9 +287,13 @@ var aghProbe = func() error {
 	return nil
 }
 
-func aghAnsweringInvariant() (bool, string, bool) {
+// AGHAnswering is a post-start health probe only. It must never gate
+// SetupRouting or the mode-switch transaction: AGH's upstream is
+// Mihomo's DNS port, so before the core starts AGH cannot answer, and
+// gating setup on it deadlocks core start (live 2026-12-16).
+func (n *NftablesService) AGHAnswering() (bool, string) {
 	if err := aghProbe(); err != nil {
-		return false, fmt.Sprintf("agh-not-answering: AdGuard Home on 127.0.0.1:53 did not answer DNS probe: %v", err), true
+		return false, fmt.Sprintf("agh-not-answering: AdGuard Home on 127.0.0.1:53 did not answer DNS probe: %v", err)
 	}
-	return true, "", true
+	return true, ""
 }

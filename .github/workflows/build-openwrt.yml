@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         arch: [x86_64, aarch64_generic]
         branch: [openwrt-24.10, openwrt-25.12]

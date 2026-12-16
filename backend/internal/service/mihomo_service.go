@@ -528,7 +528,7 @@ func (s *MihomoService) startLocked(resetCrash bool) error {
 	// SetupRouting runs for every mode including Disable: Disable must
 	// prove no leftover state (negative invariant) and AGH-front must
 	// ensure DHCP option 6 regardless of routing mode.
-	if err := s.nftablesService.SetupRouting(cfg.Routing); err != nil {
+	if err := s.nftablesService.SetupRouting(s.routingWithCorePorts(cfg)); err != nil {
 		if cleanupErr := s.nftablesService.CleanupAllRouting(); cleanupErr != nil {
 			logger.Warnf("Routing cleanup after failed setup: %v", cleanupErr)
 		}
@@ -703,9 +703,7 @@ func (s *MihomoService) adjustMihomoConfig(cfg config.MihomoConfig) error {
 	} else {
 		out = ensureTUNDisabled(out)
 	}
-	if cfg.Routing.AGHFront {
-		out = stripDNSHijack(out)
-	}
+	out = applyAGHFrontDNSHijack(out, cfg)
 	if out == string(data) {
 		return nil
 	}
@@ -836,7 +834,8 @@ func (s *MihomoService) ValidateRouting(routingConfig config.RoutingConfig) (boo
 }
 
 func (s *MihomoService) GetDetailedHealth() map[string]interface{} {
-	return s.nftablesService.GetHealthDetails(s.cfgSnapshot().Routing)
+	cfg := s.cfgSnapshot()
+	return s.nftablesService.GetHealthDetails(s.routingWithCorePorts(cfg))
 }
 
 func (s *MihomoService) GetRoutingHealth() (bool, string, int64) {
@@ -921,16 +920,12 @@ func (s *MihomoService) checkRoutingHealth() {
 		}
 	}
 
-	if !shouldSetupRoutingFor(cfg.Routing) {
-		s.setHealth(true, "", 0)
-		return
-	}
 	if s.GetStatus() != "running" {
 		s.setHealth(false, "mihomo core is not running", 0)
 		return
 	}
 
-	ok, detail, checkable := s.nftablesService.RoutingInvariant(cfg.Routing)
+	ok, detail, checkable := s.nftablesService.RoutingInvariant(s.routingWithCorePorts(cfg))
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	start := time.Now()
@@ -954,7 +949,7 @@ func (s *MihomoService) checkRoutingHealth() {
 	}
 	logger.Warnf("Routing invariant violated: %s", detail)
 	s.setHealth(false, detail, latency)
-	if checkable {
+	if checkable && !strings.HasPrefix(detail, "agh-not-answering") {
 		s.maybeReapplyRouting(cfg, detail)
 	}
 }
@@ -975,7 +970,7 @@ func (s *MihomoService) maybeReapplyRouting(cfg config.MihomoConfig, detail stri
 	if s.GetStatus() != "running" {
 		return
 	}
-	if ok, _, _ := s.nftablesService.RoutingInvariant(cfg.Routing); ok {
+	if ok, _, _ := s.nftablesService.RoutingInvariant(s.routingWithCorePorts(cfg)); ok {
 		return
 	}
 	// A missing TUN interface cannot be fixed by re-applying our rules —
@@ -993,7 +988,7 @@ func (s *MihomoService) maybeReapplyRouting(cfg config.MihomoConfig, detail stri
 		return
 	}
 	logger.Info("Re-applying routing after invariant violation")
-	if err := s.nftablesService.SetupRouting(cfg.Routing); err != nil {
+	if err := s.nftablesService.SetupRouting(s.routingWithCorePorts(cfg)); err != nil {
 		logger.Errorf("Routing re-apply failed: %v", err)
 	}
 }
@@ -1029,4 +1024,112 @@ func stripDNSHijack(cfgText string) string {
 	}
 	out = append(out, lines[end:]...)
 	return strings.Join(out, "\n")
+}
+
+// --- AGH-front dns-hijack two-way (design §6) -------------------------------
+//
+// AGH-front strips tun.dns-hijack (it would bypass AGH filtering).
+// The user's original lines are saved next to the core config so
+// turning AGH-front off restores them exactly; the old one-way strip
+// permanently changed DNS behaviour.
+
+func dnsHijackStatePath(cfg config.MihomoConfig) string {
+	return filepath.Join(cfg.WorkingDir, "dns-hijack.state")
+}
+
+// extractDNSHijack returns the dns-hijack block lines from tun section.
+func extractDNSHijack(cfgText string) []string {
+	lines := strings.Split(cfgText, "\n")
+	start, end := tunSectionBounds(lines)
+	if start < 0 {
+		return nil
+	}
+	var block []string
+	capturing := false
+	hijackIndent := -1
+	for i := start + 1; i < end; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " \t"))
+		if capturing {
+			if trimmed == "" || indent > hijackIndent || strings.HasPrefix(trimmed, "- ") {
+				block = append(block, lines[i])
+				continue
+			}
+			break
+		}
+		if strings.HasPrefix(trimmed, "dns-hijack:") {
+			capturing = true
+			hijackIndent = indent
+			block = append(block, lines[i])
+		}
+	}
+	return block
+}
+
+func applyAGHFrontDNSHijack(cfgText string, cfg config.MihomoConfig) string {
+	statePath := dnsHijackStatePath(cfg)
+	if cfg.Routing.AGHFront {
+		if block := extractDNSHijack(cfgText); len(block) > 0 {
+			if err := os.WriteFile(statePath, []byte(strings.Join(block, "\n")+"\n"), 0600); err != nil {
+				logger.Warnf("AGH-front: save original dns-hijack: %v", err)
+			}
+		}
+		return stripDNSHijack(cfgText)
+	}
+	// AGH-front off: restore saved dns-hijack if currently absent.
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		return cfgText
+	}
+	if len(extractDNSHijack(cfgText)) > 0 {
+		_ = os.Remove(statePath)
+		return cfgText
+	}
+	lines := strings.Split(cfgText, "\n")
+	start, _ := tunSectionBounds(lines)
+	if start < 0 {
+		return cfgText
+	}
+	block := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	out := append([]string{}, lines[:start+1]...)
+	out = append(out, block...)
+	out = append(out, lines[start+1:]...)
+	_ = os.Remove(statePath)
+	logger.Info("AGH-front off: restored original tun.dns-hijack")
+	return strings.Join(out, "\n")
+}
+
+// corePorts parses tproxy-port and dns.listen port from core YAML so
+// routing setup/invariant use the ports the core actually listens on.
+func corePorts(cfgText string) (tproxyPort, dnsPort int) {
+	lines := strings.Split(cfgText, "\n")
+	inDNS := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if len(line) > 0 && line[0] != ' ' && line[0] != '\t' {
+			inDNS = trimmed == "dns:"
+			if v, ok := strings.CutPrefix(trimmed, "tproxy-port:"); ok {
+				tproxyPort, _ = strconv.Atoi(strings.TrimSpace(v))
+			}
+			continue
+		}
+		if inDNS {
+			if v, ok := strings.CutPrefix(trimmed, "listen:"); ok {
+				v = strings.Trim(strings.TrimSpace(v), `"'`)
+				if idx := strings.LastIndex(v, ":"); idx >= 0 {
+					dnsPort, _ = strconv.Atoi(v[idx+1:])
+				}
+			}
+		}
+	}
+	return tproxyPort, dnsPort
+}
+
+// routingWithCorePorts fills runtime TProxy/DNS ports from core YAML.
+func (s *MihomoService) routingWithCorePorts(cfg config.MihomoConfig) config.RoutingConfig {
+	routing := cfg.Routing
+	if data, err := os.ReadFile(cfg.ConfigPath); err == nil {
+		routing.TProxyPort, routing.DNSPort = corePorts(string(data))
+	}
+	return routing
 }

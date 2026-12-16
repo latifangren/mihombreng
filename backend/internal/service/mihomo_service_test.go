@@ -359,3 +359,33 @@ func TestUpdateAppConfigRollbackRestoresFullConfig(t *testing.T) {
 	fr.setupErr = nil
 	fr.mu.Unlock()
 }
+
+func TestAGHFrontDNSHijackTwoWay(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.MihomoConfig{WorkingDir: dir, Routing: config.RoutingConfig{AGHFront: true}}
+	in := "tun:\n  enable: true\n  dns-hijack:\n    - any:53\n  auto-route: true\n"
+	out := applyAGHFrontDNSHijack(in, cfg)
+	if strings.Contains(out, "dns-hijack") {
+		t.Fatalf("AGH on must strip dns-hijack:\n%s", out)
+	}
+	cfg.Routing.AGHFront = false
+	restored := applyAGHFrontDNSHijack(out, cfg)
+	if !strings.Contains(restored, "dns-hijack:") || !strings.Contains(restored, "- any:53") {
+		t.Fatalf("AGH off must restore dns-hijack:\n%s", restored)
+	}
+	// Second off is a no-op (state consumed, block present).
+	if again := applyAGHFrontDNSHijack(restored, cfg); again != restored {
+		t.Fatalf("restore must be idempotent:\n%s", again)
+	}
+}
+
+func TestCorePortsParse(t *testing.T) {
+	tp, dns := corePorts("tproxy-port: 7894\ndns:\n  enable: true\n  listen: 0.0.0.0:1053\ntun:\n  enable: true\n")
+	if tp != 7894 || dns != 1053 {
+		t.Fatalf("corePorts = %d/%d, want 7894/1053", tp, dns)
+	}
+	tp, dns = corePorts("mixed-port: 7890\n")
+	if tp != 0 || dns != 0 {
+		t.Fatalf("absent ports must be 0, got %d/%d", tp, dns)
+	}
+}

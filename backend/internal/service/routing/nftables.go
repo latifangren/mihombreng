@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"mihombreng/pkg/config"
 	"mihombreng/pkg/logger"
@@ -149,6 +150,8 @@ func restoreBridgeSysctl() {
 // second line of defence for direct callers.
 type NftablesService struct {
 	mu              sync.Mutex
+	stateMu         sync.Mutex
+	installed       InstalledState
 	tunService      *TUNService
 	tproxyService   *TProxyService
 	redirectService *RedirectService
@@ -210,25 +213,29 @@ func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error
 	logger.Debug("Starting SetupRouting")
 	logger.Debugf("Routing config - TCP: %s, UDP: %s", routingConfig.TCP, routingConfig.UDP)
 
-	// Idempotent re-apply starts from a clean slate. Cleanup errors are
-	// logged, not swallowed, but do not abort setup: the per-mode setup
-	// below recreates its own table either way.
+	// Transaction step: teardown of previous state. A cleanup error
+	// aborts the transaction (design §5) — continuing would leave old
+	// mode state alive next to the new mode.
 	logger.Debug("Step 1: Cleanup existing rules")
+	var cleanupErrs []error
 	for name, cleanup := range map[string]func(*nftables.Conn) error{
 		"tun":      n.tunService.Cleanup,
 		"tproxy":   n.tproxyService.Cleanup,
 		"redirect": n.redirectService.Cleanup,
 	} {
 		if err := cleanup(nil); err != nil {
-			logger.Warnf("SetupRouting: %s cleanup before setup: %v", name, err)
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("%s cleanup before setup: %w", name, err))
 		}
+	}
+	if len(cleanupErrs) > 0 {
+		return fmt.Errorf("SetupRouting aborted, previous routing state not clean: %w", errors.Join(cleanupErrs...))
 	}
 
 	if routingConfig.AGHFront {
 		// AGH in front means dnsmasq moved off :53; clients must still
 		// be told a DNS server via DHCP option 6.
 		if err := ensureDHCPOption6(); err != nil {
-			logger.Warnf("SetupRouting: AGH-front DHCP option 6: %v", err)
+			return fmt.Errorf("SetupRouting: AGH-front DHCP option 6: %w", err)
 		}
 	}
 
@@ -239,7 +246,7 @@ func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error
 			dev = "Meta"
 		}
 		if err := removeTunZone(dev); err != nil {
-			logger.Warnf("SetupRouting: remove TUN device from fw4 lan zone: %v", err)
+			return fmt.Errorf("SetupRouting: remove TUN device from fw4 lan zone: %w", err)
 		}
 	}
 
@@ -266,7 +273,9 @@ func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error
 		}
 
 		logger.Debug("Step 5: Setting up policy routing")
-		n.tproxyService.addPolicyRouting()
+		if err := n.tproxyService.addPolicyRouting(); err != nil {
+			return fmt.Errorf("failed to setup TPROXY policy routing: %w", err)
+		}
 
 		logger.Info("TPROXY routing setup completed")
 	}
@@ -292,9 +301,42 @@ func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error
 		logger.Info("TUN routing setup completed")
 	}
 
+	// Transaction step: final invariant is mandatory. Setup that only
+	// half-installed must be reported as failure so the caller rolls
+	// back, not discovered later by clients losing internet. Brief
+	// retry: Mihomo auto-route may lag the TUN device by a moment.
+	if err := n.verifyInvariantWithRetry(routingConfig); err != nil {
+		n.recordInstalled(routingConfig, false, err.Error())
+		return err
+	}
+	n.recordInstalled(routingConfig, true, "")
 	logger.Debug("SetupRouting completed successfully")
 	return nil
 }
+
+// verifyInvariantWithRetry runs RoutingInvariant with a short grace
+// period. An uncheckable invariant does not fail setup (health will
+// report "cannot verify" distinctly), a violated one does.
+func (n *NftablesService) verifyInvariantWithRetry(cfg config.RoutingConfig) error {
+	deadline := time.Now().Add(invariantGrace)
+	for {
+		ok, detail, checkable := n.routingInvariantLocked(cfg)
+		if ok {
+			return nil
+		}
+		if !checkable {
+			logger.Warnf("SetupRouting: invariant not checkable: %s", detail)
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("routing invariant violated after setup: %s", detail)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// invariantGrace is a var so tests can shrink it.
+var invariantGrace = 5 * time.Second
 
 // CleanupAllRouting removes only state mihombreng owns: its tproxy and
 // redirect tables, exact legacy TUN state, and the bridge sysctls it
@@ -322,6 +364,9 @@ func (n *NftablesService) CleanupAllRouting() error {
 			errs = append(errs, fmt.Errorf("%s cleanup: %w", name, err))
 		}
 	}
+	if len(errs) == 0 {
+		n.clearInstalled()
+	}
 	return errors.Join(errs...)
 }
 
@@ -331,6 +376,12 @@ func (n *NftablesService) IsTUNRoutingActive() bool {
 
 // RoutingInvariant implements domain.NftablesService.
 func (n *NftablesService) RoutingInvariant(routingConfig config.RoutingConfig) (bool, string, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.routingInvariantLocked(routingConfig)
+}
+
+func (n *NftablesService) routingInvariantLocked(routingConfig config.RoutingConfig) (bool, string, bool) {
 	routingConfig, _ = routingConfig.Normalized()
 	if routingConfig.TCP == config.RoutingModeTUN || routingConfig.UDP == config.RoutingModeTUN {
 		dev := routingConfig.TunDevice

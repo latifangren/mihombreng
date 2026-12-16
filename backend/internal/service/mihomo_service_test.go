@@ -19,13 +19,17 @@ type fakeRouting struct {
 	mu        sync.Mutex
 	setups    int
 	cleanups  int
+	setupErr  error
 	invariant func(config.RoutingConfig) (bool, string, bool)
 }
 
-func (f *fakeRouting) SetupRouting(config.RoutingConfig) error {
+func (f *fakeRouting) SetupRouting(rc config.RoutingConfig) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.setups++
+	if rc.TCP == config.RoutingModeTProxy {
+		return f.setupErr
+	}
 	return nil
 }
 func (f *fakeRouting) CleanupAllRouting() error {
@@ -41,6 +45,10 @@ func (f *fakeRouting) ValidateRouting(config.RoutingConfig) (bool, []string) {
 func (f *fakeRouting) GetHealthDetails(config.RoutingConfig) map[string]interface{} {
 	return map[string]interface{}{}
 }
+func (f *fakeRouting) InstalledRoutingState() map[string]interface{} {
+	return map[string]interface{}{"present": false}
+}
+func (f *fakeRouting) RepairRouting(config.RoutingConfig, string) error { return nil }
 func (f *fakeRouting) RoutingInvariant(rc config.RoutingConfig) (bool, string, bool) {
 	if f.invariant != nil {
 		return f.invariant(rc)
@@ -318,4 +326,36 @@ func TestStripDNSHijackForAGHFront(t *testing.T) {
 	if got := stripDNSHijack("mixed-port: 7890\n"); got != "mixed-port: 7890\n" {
 		t.Errorf("no tun section must be unchanged, got %q", got)
 	}
+}
+
+// Mode-switch transaction: a failed start with the new config rolls
+// back the FULL previous config, not only routing (design §5).
+func TestUpdateAppConfigRollbackRestoresFullConfig(t *testing.T) {
+	svc, _, _, _, _ := newTestService(t)
+	if err := svc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	fr := svc.nftablesService.(*fakeRouting)
+	fr.mu.Lock()
+	fr.setupErr = fmt.Errorf("invariant violated")
+	fr.mu.Unlock()
+	next := svc.GetAppConfig()
+	next.LogFile = "/nonexistent-dir-xyz/core.log"
+	next.Routing.TCP, next.Routing.UDP = config.RoutingModeTProxy, config.RoutingModeTProxy
+	if err := svc.UpdateAppConfig(next); err == nil {
+		t.Fatal("UpdateAppConfig with failing routing setup must error")
+	}
+	got := svc.GetAppConfig()
+	if got.LogFile == next.LogFile {
+		t.Fatal("rollback must restore full previous config, LogFile still new")
+	}
+	if got.Routing.TCP != config.RoutingModeDisable {
+		t.Fatalf("rollback routing = %s, want disable", got.Routing.TCP)
+	}
+	if svc.GetStatus() != "running" {
+		t.Fatal("rollback must restart core with previous config")
+	}
+	fr.mu.Lock()
+	fr.setupErr = nil
+	fr.mu.Unlock()
 }

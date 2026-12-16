@@ -359,7 +359,7 @@ func (s *MihomoService) handleUnexpectedExit(cmd *exec.Cmd, err error) {
 		if stale {
 			return // a manual Start/Stop superseded this restart
 		}
-		if err := s.restartLocked(cfg.Routing, false); err != nil {
+		if err := s.restartLocked(cfg, false); err != nil {
 			logger.Errorf("AutoRestart on crash failed: %v", err)
 		}
 	}()
@@ -376,19 +376,21 @@ func (s *MihomoService) Start() error {
 func (s *MihomoService) Stop(saveState bool) error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	return s.stopLocked(saveState, s.cfgSnapshot().Routing)
+	return s.stopLocked(saveState)
 }
 
 func (s *MihomoService) Restart() error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	return s.restartLocked(s.cfgSnapshot().Routing, true)
+	return s.restartLocked(s.cfgSnapshot(), true)
 }
 
 func (s *MihomoService) RestartWithPreviousRouting(previousRouting config.RoutingConfig) error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	return s.restartLocked(previousRouting, true)
+	previous := s.cfgSnapshot()
+	previous.Routing = previousRouting
+	return s.restartLocked(previous, true)
 }
 
 // UpdateAppConfig swaps the config under lock and restarts a running core
@@ -399,13 +401,15 @@ func (s *MihomoService) UpdateAppConfig(newConfig *config.MihomoConfig) error {
 	}
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	previousRouting := s.cfgSnapshot().Routing
+	previous := s.cfgSnapshot()
 	s.mu.Lock()
 	s.appConfig.Mihomo = copyMihomoConfig(*newConfig)
 	s.mu.Unlock()
 	if s.GetStatus() == "running" {
-		return s.restartLocked(previousRouting, true)
+		return s.restartLocked(previous, true)
 	}
+	// Core stopped: only config changes; the full transaction runs at
+	// next start and installed state stays whatever it was.
 	return nil
 }
 
@@ -520,12 +524,15 @@ func (s *MihomoService) startLocked(resetCrash bool) error {
 		if err := s.waitForMihomoReady(cfg, cmd, done); err != nil {
 			return abort(fmt.Errorf("mihomo not ready: %w", err))
 		}
-		if err := s.nftablesService.SetupRouting(cfg.Routing); err != nil {
-			if cleanupErr := s.nftablesService.CleanupAllRouting(); cleanupErr != nil {
-				logger.Warnf("Routing cleanup after failed setup: %v", cleanupErr)
-			}
-			return abort(fmt.Errorf("failed to setup routing: %w", err))
+	}
+	// SetupRouting runs for every mode including Disable: Disable must
+	// prove no leftover state (negative invariant) and AGH-front must
+	// ensure DHCP option 6 regardless of routing mode.
+	if err := s.nftablesService.SetupRouting(cfg.Routing); err != nil {
+		if cleanupErr := s.nftablesService.CleanupAllRouting(); cleanupErr != nil {
+			logger.Warnf("Routing cleanup after failed setup: %v", cleanupErr)
 		}
+		return abort(fmt.Errorf("failed to setup routing: %w", err))
 	}
 
 	s.mu.Lock()
@@ -539,7 +546,7 @@ func (s *MihomoService) startLocked(resetCrash bool) error {
 	return nil
 }
 
-func (s *MihomoService) stopLocked(saveState bool, cleanupRouting config.RoutingConfig) error {
+func (s *MihomoService) stopLocked(saveState bool) error {
 	logger.Info("Stopping mihomo service")
 	s.mu.Lock()
 	s.autoRestartGen++ // cancel any pending crash restart
@@ -552,7 +559,6 @@ func (s *MihomoService) stopLocked(saveState bool, cleanupRouting config.Routing
 	// crashed: leftover tproxy/redirect tables blackhole traffic. The
 	// cleanup itself is narrow (own tables + exact legacy TUN rules), so
 	// this is safe when routing was disabled too.
-	_ = cleanupRouting
 	if err := s.nftablesService.CleanupAllRouting(); err != nil {
 		logger.Warnf("Routing cleanup on stop: %v", err)
 	}
@@ -573,25 +579,31 @@ func (s *MihomoService) stopLocked(saveState bool, cleanupRouting config.Routing
 	return nil
 }
 
-func (s *MihomoService) restartLocked(previousRouting config.RoutingConfig, resetCrash bool) error {
+// restartLocked is the mode-switch transaction (design §5): stop core
+// + cleanup installed routing, adjust + start with desired config,
+// SetupRouting verifies the final invariant. Any failure rolls back
+// the FULL previous config (not only routing) and restarts with it.
+func (s *MihomoService) restartLocked(previous config.MihomoConfig, resetCrash bool) error {
 	logger.Info("Restarting mihomo service")
-	newRouting := s.cfgSnapshot().Routing
-	if err := s.stopLocked(false, previousRouting); err != nil && s.GetStatus() != "stopped" {
+	desired := s.cfgSnapshot()
+	logger.Infof("Routing transaction: %s/agh=%v -> %s/agh=%v",
+		previous.Routing.TCP, previous.Routing.AGHFront, desired.Routing.TCP, desired.Routing.AGHFront)
+	if err := s.stopLocked(false); err != nil && s.GetStatus() != "stopped" {
 		return fmt.Errorf("failed to stop mihomo: %w", err)
 	}
 	if err := s.startLocked(resetCrash); err != nil {
-		logger.Errorf("Start with new routing failed, rolling back: %v", err)
+		logger.Errorf("Start with new config failed, rolling back full config: %v", err)
 		s.mu.Lock()
-		s.appConfig.Mihomo.Routing = previousRouting
+		s.appConfig.Mihomo = copyMihomoConfig(previous)
 		s.mu.Unlock()
 		if saveErr := s.appConfig.Save(s.configPath); saveErr != nil {
 			logger.Warnf("Failed to save rolled-back config: %v", saveErr)
 		}
-		_ = s.stopLocked(false, newRouting)
+		_ = s.stopLocked(false)
 		if rollbackErr := s.startLocked(resetCrash); rollbackErr != nil {
 			logger.Errorf("Rollback start also failed: %v", rollbackErr)
 		}
-		return fmt.Errorf("failed to start with new routing config: %w (rolled back to previous setting)", err)
+		return fmt.Errorf("failed to start with new config: %w (rolled back to previous config)", err)
 	}
 	return nil
 }
@@ -972,7 +984,7 @@ func (s *MihomoService) maybeReapplyRouting(cfg config.MihomoConfig, detail stri
 	if strings.HasPrefix(detail, "tun-interface-missing") {
 		if cfg.AutoRestart && cfg.AutoRestartOpts.OnRoutingFailure {
 			logger.Warn("TUN interface missing; restarting core (OnRoutingFailure)")
-			if err := s.restartLocked(cfg.Routing, false); err != nil {
+			if err := s.restartLocked(cfg, false); err != nil {
 				logger.Errorf("Restart on routing failure failed: %v", err)
 			}
 		} else {

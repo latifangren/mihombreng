@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"mihombreng/pkg/config"
 	"mihombreng/pkg/logger"
@@ -149,6 +150,8 @@ func restoreBridgeSysctl() {
 // second line of defence for direct callers.
 type NftablesService struct {
 	mu              sync.Mutex
+	stateMu         sync.Mutex
+	installed       InstalledState
 	tunService      *TUNService
 	tproxyService   *TProxyService
 	redirectService *RedirectService
@@ -210,17 +213,40 @@ func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error
 	logger.Debug("Starting SetupRouting")
 	logger.Debugf("Routing config - TCP: %s, UDP: %s", routingConfig.TCP, routingConfig.UDP)
 
-	// Idempotent re-apply starts from a clean slate. Cleanup errors are
-	// logged, not swallowed, but do not abort setup: the per-mode setup
-	// below recreates its own table either way.
+	// Transaction step: teardown of previous state. A cleanup error
+	// aborts the transaction (design §5) — continuing would leave old
+	// mode state alive next to the new mode.
 	logger.Debug("Step 1: Cleanup existing rules")
+	var cleanupErrs []error
 	for name, cleanup := range map[string]func(*nftables.Conn) error{
 		"tun":      n.tunService.Cleanup,
 		"tproxy":   n.tproxyService.Cleanup,
 		"redirect": n.redirectService.Cleanup,
 	} {
 		if err := cleanup(nil); err != nil {
-			logger.Warnf("SetupRouting: %s cleanup before setup: %v", name, err)
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("%s cleanup before setup: %w", name, err))
+		}
+	}
+	if len(cleanupErrs) > 0 {
+		return fmt.Errorf("SetupRouting aborted, previous routing state not clean: %w", errors.Join(cleanupErrs...))
+	}
+
+	if routingConfig.AGHFront {
+		// AGH in front means dnsmasq moved off :53; clients must still
+		// be told a DNS server via DHCP option 6.
+		if err := ensureDHCPOption6(); err != nil {
+			return fmt.Errorf("SetupRouting: AGH-front DHCP option 6: %w", err)
+		}
+	}
+
+	if routingConfig.TCP != config.RoutingModeTUN && routingConfig.UDP != config.RoutingModeTUN {
+		// Leaving TUN mode: unregister the TUN device from the lan zone.
+		dev := routingConfig.TunDevice
+		if dev == "" {
+			dev = "Meta"
+		}
+		if err := removeTunZone(dev); err != nil {
+			return fmt.Errorf("SetupRouting: remove TUN device from fw4 lan zone: %w", err)
 		}
 	}
 
@@ -247,7 +273,9 @@ func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error
 		}
 
 		logger.Debug("Step 5: Setting up policy routing")
-		n.tproxyService.addPolicyRouting()
+		if err := n.tproxyService.addPolicyRouting(); err != nil {
+			return fmt.Errorf("failed to setup TPROXY policy routing: %w", err)
+		}
 
 		logger.Info("TPROXY routing setup completed")
 	}
@@ -273,9 +301,42 @@ func (n *NftablesService) SetupRouting(routingConfig config.RoutingConfig) error
 		logger.Info("TUN routing setup completed")
 	}
 
+	// Transaction step: final invariant is mandatory. Setup that only
+	// half-installed must be reported as failure so the caller rolls
+	// back, not discovered later by clients losing internet. Brief
+	// retry: Mihomo auto-route may lag the TUN device by a moment.
+	if err := n.verifyInvariantWithRetry(routingConfig); err != nil {
+		n.recordInstalled(routingConfig, false, err.Error())
+		return err
+	}
+	n.recordInstalled(routingConfig, true, "")
 	logger.Debug("SetupRouting completed successfully")
 	return nil
 }
+
+// verifyInvariantWithRetry runs RoutingInvariant with a short grace
+// period. An uncheckable invariant does not fail setup (health will
+// report "cannot verify" distinctly), a violated one does.
+func (n *NftablesService) verifyInvariantWithRetry(cfg config.RoutingConfig) error {
+	deadline := time.Now().Add(invariantGrace)
+	for {
+		ok, detail, checkable := n.routingInvariantLocked(cfg)
+		if ok {
+			return nil
+		}
+		if !checkable {
+			logger.Warnf("SetupRouting: invariant not checkable: %s", detail)
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("routing invariant violated after setup: %s", detail)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// invariantGrace is a var so tests can shrink it.
+var invariantGrace = 5 * time.Second
 
 // CleanupAllRouting removes only state mihombreng owns: its tproxy and
 // redirect tables, exact legacy TUN state, and the bridge sysctls it
@@ -286,6 +347,14 @@ func (n *NftablesService) CleanupAllRouting() error {
 	defer n.mu.Unlock()
 	restoreBridgeSysctl()
 	var errs []error
+	// Unregister the TUN device from the OpenWrt lan fw4 zone so a
+	// stopped/disabled mihombreng leaves no firewall state behind.
+	n.tunService.mu.Lock()
+	tunDev := n.tunService.tunDevice
+	n.tunService.mu.Unlock()
+	if err := removeTunZone(tunDev); err != nil {
+		errs = append(errs, fmt.Errorf("fw4 lan zone cleanup: %w", err))
+	}
 	for name, cleanup := range map[string]func(*nftables.Conn) error{
 		"tun":      n.tunService.Cleanup,
 		"tproxy":   n.tproxyService.Cleanup,
@@ -294,6 +363,9 @@ func (n *NftablesService) CleanupAllRouting() error {
 		if err := cleanup(nil); err != nil {
 			errs = append(errs, fmt.Errorf("%s cleanup: %w", name, err))
 		}
+	}
+	if len(errs) == 0 {
+		n.clearInstalled()
 	}
 	return errors.Join(errs...)
 }
@@ -304,24 +376,51 @@ func (n *NftablesService) IsTUNRoutingActive() bool {
 
 // RoutingInvariant implements domain.NftablesService.
 func (n *NftablesService) RoutingInvariant(routingConfig config.RoutingConfig) (bool, string, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.routingInvariantLocked(routingConfig)
+}
+
+func (n *NftablesService) routingInvariantLocked(routingConfig config.RoutingConfig) (bool, string, bool) {
 	routingConfig, _ = routingConfig.Normalized()
-	if routingConfig.TCP == config.RoutingModeTUN || routingConfig.UDP == config.RoutingModeTUN {
+	mode, _ := config.NormalizeRouting(routingConfig)
+	switch mode {
+	case config.RoutingModeTUN:
 		dev := routingConfig.TunDevice
 		if dev == "" {
 			dev = "Meta"
 		}
-		if _, err := netlink.LinkByName(dev); err != nil {
+		if _, err := linkByName(dev); err != nil {
 			return false, fmt.Sprintf("tun-interface-missing: %s", dev), true
 		}
+		if ok, detail, checkable := tunAutoRouteInvariant(dev); !ok {
+			return ok, detail, checkable
+		}
+		// Interface existing is not enough on OpenWrt: fw4 must accept
+		// LAN forwarding into it (2026-12-16 incident).
+		if ok, detail, checkable := tunZoneInvariant(dev); !ok {
+			return ok, detail, checkable
+		}
+	case config.RoutingModeTProxy:
+		if ok, detail, checkable := n.tproxyInvariant(routingConfig); !ok {
+			return ok, detail, checkable
+		}
+	case config.RoutingModeDisable:
+		if ok, detail, checkable := n.disableInvariant(routingConfig); !ok {
+			return ok, detail, checkable
+		}
 	}
-	if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
-		exists, err := ownTableExists("mihombreng_tproxy")
-		if err != nil {
-			return false, fmt.Sprintf("cannot inspect nftables: %v", err), false
+	if routingConfig.AGHFront {
+		if ok, detail, checkable := dhcpOption6Invariant(); !ok {
+			return ok, detail, checkable
 		}
-		if !exists {
-			return false, "nft table mihombreng_tproxy missing", true
-		}
+		// NOTE: the AGH answering probe is deliberately NOT part of
+		// this invariant. AGH's upstream is Mihomo's DNS port, which
+		// only exists after the core starts, and the core only starts
+		// after SetupRouting's final invariant passes — gating setup
+		// on AGH answering deadlocks (live 2026-12-16: probe timeout,
+		// rollback removed the TUN zone, core never started). AGH
+		// health is reported post-start via AGHAnswering/GetHealthDetails.
 	}
 	return true, "", true
 }
@@ -365,6 +464,24 @@ func (n *NftablesService) ValidateRouting(routingConfig config.RoutingConfig) (b
 				if r.Table == 80 {
 					issues = append(issues, "routing table 80 (TProxy routing table) has existing OS routes, which may cause conflicts")
 					break
+				}
+			}
+		}
+
+		// OpenWrt kernel modules for TProxy.
+		if isOpenWrt() {
+			for _, mod := range []string{"nft_tproxy", "nft_socket"} {
+				if _, err := os.Stat("/sys/module/" + mod); err != nil {
+					issues = append(issues, fmt.Sprintf("kernel module %s not loaded (install kmod-%s)", mod, strings.ReplaceAll(mod, "_", "-")))
+				}
+			}
+		}
+		// Mark/table conflict: a foreign rule mark 0x80 to another table.
+		if rules, err := ruleList(syscall.AF_INET); err == nil {
+			for _, r := range rules {
+				if r.Mark == 0x80 && r.Table != 80 {
+					valid = false
+					issues = append(issues, fmt.Sprintf("ip rule mark 0x80 already used for table %d (TProxy needs table 80)", r.Table))
 				}
 			}
 		}
@@ -466,7 +583,12 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 		}
 		statusMap["gateway"] = gwValid
 
-		statusMap["fakeip"] = true
+		zoneOK, _, _ := tunZoneInvariant(tunDev)
+		statusMap["fw4_zone"] = zoneOK
+
+		// No bypass_applied key in TUN: bypass lists do not apply
+		// (auto-route owns routing), and a false boolean renders as a
+		// red health chip for a component that is not applicable.
 	} else if routingConfig.TCP == config.RoutingModeTProxy || routingConfig.UDP == config.RoutingModeTProxy {
 		statusMap["mode"] = "tproxy"
 
@@ -508,10 +630,31 @@ func (n *NftablesService) GetHealthDetails(routingConfig config.RoutingConfig) m
 		statusMap["nftables"] = nftTableExists
 		statusMap["bypass_sets"] = rfcSetsLoaded
 
-		// port: check port 7894 listening or configured
-		statusMap["port"] = true
-		statusMap["traffic"] = true
+		port := routingConfig.TProxyPort
+		if port == 0 {
+			port = 7894
+		}
+		statusMap["port"] = portListening(port)
 	}
 
+	mode, _ := config.NormalizeRouting(routingConfig)
+	if _, present := statusMap["mode"]; !present {
+		statusMap["mode"] = string(mode)
+	}
+	statusMap["desired_mode"] = string(mode)
+	statusMap["desired_agh_front"] = routingConfig.AGHFront
+	statusMap["installed"] = n.InstalledRoutingState()
+	if ok, detail, checkable := n.RoutingInvariant(routingConfig); true {
+		statusMap["invariant_ok"] = ok
+		statusMap["invariant_detail"] = detail
+		statusMap["invariant_checkable"] = checkable
+	}
+	if routingConfig.AGHFront {
+		// Post-start health only: a dead AGH turns health red but must
+		// never block core start (see routingInvariantLocked).
+		aghOK, aghDetail := n.AGHAnswering()
+		statusMap["agh_answering"] = aghOK
+		statusMap["agh_detail"] = aghDetail
+	}
 	return statusMap
 }

@@ -16,4 +16,15 @@ type NftablesService interface {
 	// A detail prefixed "tun-interface-missing" means only a core restart
 	// can repair it (Mihomo auto-route owns the interface).
 	RoutingInvariant(routingConfig config.RoutingConfig) (ok bool, detail string, checkable bool)
+	// InstalledRoutingState reports desired-vs-installed routing state
+	// (mode, agh_front, healthy, present) recorded after the last
+	// successful setup + invariant.
+	InstalledRoutingState() map[string]interface{}
+	// RepairRouting fixes only the state named by an invariant detail
+	// prefix (precise self-healing, no cleanup-first).
+	RepairRouting(routingConfig config.RoutingConfig, detail string) error
+	// AGHAnswering probes AdGuard Home on loopback :53 (127.0.0.1, then [::1]). Post-start
+	// health only: AGH's upstream is the core DNS port, so it cannot
+	// answer before the core runs and must never gate setup.
+	AGHAnswering() (ok bool, detail string)
 }

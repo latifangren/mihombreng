@@ -359,7 +359,7 @@ func (s *MihomoService) handleUnexpectedExit(cmd *exec.Cmd, err error) {
 		if stale {
 			return // a manual Start/Stop superseded this restart
 		}
-		if err := s.restartLocked(cfg.Routing, false); err != nil {
+		if err := s.restartLocked(cfg, false); err != nil {
 			logger.Errorf("AutoRestart on crash failed: %v", err)
 		}
 	}()
@@ -376,19 +376,21 @@ func (s *MihomoService) Start() error {
 func (s *MihomoService) Stop(saveState bool) error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	return s.stopLocked(saveState, s.cfgSnapshot().Routing)
+	return s.stopLocked(saveState)
 }
 
 func (s *MihomoService) Restart() error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	return s.restartLocked(s.cfgSnapshot().Routing, true)
+	return s.restartLocked(s.cfgSnapshot(), true)
 }
 
 func (s *MihomoService) RestartWithPreviousRouting(previousRouting config.RoutingConfig) error {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	return s.restartLocked(previousRouting, true)
+	previous := s.cfgSnapshot()
+	previous.Routing = previousRouting
+	return s.restartLocked(previous, true)
 }
 
 // UpdateAppConfig swaps the config under lock and restarts a running core
@@ -399,13 +401,15 @@ func (s *MihomoService) UpdateAppConfig(newConfig *config.MihomoConfig) error {
 	}
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	previousRouting := s.cfgSnapshot().Routing
+	previous := s.cfgSnapshot()
 	s.mu.Lock()
 	s.appConfig.Mihomo = copyMihomoConfig(*newConfig)
 	s.mu.Unlock()
 	if s.GetStatus() == "running" {
-		return s.restartLocked(previousRouting, true)
+		return s.restartLocked(previous, true)
 	}
+	// Core stopped: only config changes; the full transaction runs at
+	// next start and installed state stays whatever it was.
 	return nil
 }
 
@@ -464,6 +468,9 @@ func (s *MihomoService) startLocked(resetCrash bool) error {
 	if err := s.adjustMihomoConfig(cfg); err != nil {
 		return fmt.Errorf("failed to adjust mihomo config: %w", err)
 	}
+	if err := s.preflightCoreConfig(cfg); err != nil {
+		return err
+	}
 	if cfg.LogFile != "" {
 		if err := os.Remove(cfg.LogFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			logger.Warnf("Failed to clear old log file: %v", err)
@@ -520,12 +527,15 @@ func (s *MihomoService) startLocked(resetCrash bool) error {
 		if err := s.waitForMihomoReady(cfg, cmd, done); err != nil {
 			return abort(fmt.Errorf("mihomo not ready: %w", err))
 		}
-		if err := s.nftablesService.SetupRouting(cfg.Routing); err != nil {
-			if cleanupErr := s.nftablesService.CleanupAllRouting(); cleanupErr != nil {
-				logger.Warnf("Routing cleanup after failed setup: %v", cleanupErr)
-			}
-			return abort(fmt.Errorf("failed to setup routing: %w", err))
+	}
+	// SetupRouting runs for every mode including Disable: Disable must
+	// prove no leftover state (negative invariant) and AGH-front must
+	// ensure DHCP option 6 regardless of routing mode.
+	if err := s.nftablesService.SetupRouting(s.routingWithCorePorts(cfg)); err != nil {
+		if cleanupErr := s.nftablesService.CleanupAllRouting(); cleanupErr != nil {
+			logger.Warnf("Routing cleanup after failed setup: %v", cleanupErr)
 		}
+		return abort(fmt.Errorf("failed to setup routing: %w", err))
 	}
 
 	s.mu.Lock()
@@ -539,7 +549,7 @@ func (s *MihomoService) startLocked(resetCrash bool) error {
 	return nil
 }
 
-func (s *MihomoService) stopLocked(saveState bool, cleanupRouting config.RoutingConfig) error {
+func (s *MihomoService) stopLocked(saveState bool) error {
 	logger.Info("Stopping mihomo service")
 	s.mu.Lock()
 	s.autoRestartGen++ // cancel any pending crash restart
@@ -552,7 +562,6 @@ func (s *MihomoService) stopLocked(saveState bool, cleanupRouting config.Routing
 	// crashed: leftover tproxy/redirect tables blackhole traffic. The
 	// cleanup itself is narrow (own tables + exact legacy TUN rules), so
 	// this is safe when routing was disabled too.
-	_ = cleanupRouting
 	if err := s.nftablesService.CleanupAllRouting(); err != nil {
 		logger.Warnf("Routing cleanup on stop: %v", err)
 	}
@@ -573,25 +582,31 @@ func (s *MihomoService) stopLocked(saveState bool, cleanupRouting config.Routing
 	return nil
 }
 
-func (s *MihomoService) restartLocked(previousRouting config.RoutingConfig, resetCrash bool) error {
+// restartLocked is the mode-switch transaction (design §5): stop core
+// + cleanup installed routing, adjust + start with desired config,
+// SetupRouting verifies the final invariant. Any failure rolls back
+// the FULL previous config (not only routing) and restarts with it.
+func (s *MihomoService) restartLocked(previous config.MihomoConfig, resetCrash bool) error {
 	logger.Info("Restarting mihomo service")
-	newRouting := s.cfgSnapshot().Routing
-	if err := s.stopLocked(false, previousRouting); err != nil && s.GetStatus() != "stopped" {
+	desired := s.cfgSnapshot()
+	logger.Infof("Routing transaction: %s/agh=%v -> %s/agh=%v",
+		previous.Routing.TCP, previous.Routing.AGHFront, desired.Routing.TCP, desired.Routing.AGHFront)
+	if err := s.stopLocked(false); err != nil && s.GetStatus() != "stopped" {
 		return fmt.Errorf("failed to stop mihomo: %w", err)
 	}
 	if err := s.startLocked(resetCrash); err != nil {
-		logger.Errorf("Start with new routing failed, rolling back: %v", err)
+		logger.Errorf("Start with new config failed, rolling back full config: %v", err)
 		s.mu.Lock()
-		s.appConfig.Mihomo.Routing = previousRouting
+		s.appConfig.Mihomo = copyMihomoConfig(previous)
 		s.mu.Unlock()
 		if saveErr := s.appConfig.Save(s.configPath); saveErr != nil {
 			logger.Warnf("Failed to save rolled-back config: %v", saveErr)
 		}
-		_ = s.stopLocked(false, newRouting)
+		_ = s.stopLocked(false)
 		if rollbackErr := s.startLocked(resetCrash); rollbackErr != nil {
 			logger.Errorf("Rollback start also failed: %v", rollbackErr)
 		}
-		return fmt.Errorf("failed to start with new routing config: %w (rolled back to previous setting)", err)
+		return fmt.Errorf("failed to start with new config: %w (rolled back to previous config)", err)
 	}
 	return nil
 }
@@ -665,8 +680,9 @@ func (s *MihomoService) waitForMihomoReady(cfg config.MihomoConfig, cmd *exec.Cm
 // adjustMihomoConfig aligns the core YAML with the selected routing mode.
 // In TUN mode Mihomo's own auto-route owns policy routing, so
 // auto-route/auto-detect-interface are forced on and mihombreng installs
-// no mark/table/fw4 rules of its own. dns-hijack is deliberately left
-// exactly as the user configured it.
+// no mark/table/fw4 rules of its own. dns-hijack is left exactly as
+// the user configured it, except in AGH-front mode where it is removed:
+// hijacking client DNS to Mihomo would bypass AdGuard Home filtering.
 func (s *MihomoService) adjustMihomoConfig(cfg config.MihomoConfig) error {
 	needTUN := cfg.Routing.TCP == config.RoutingModeTUN || cfg.Routing.UDP == config.RoutingModeTUN
 	data, err := os.ReadFile(cfg.ConfigPath)
@@ -690,6 +706,11 @@ func (s *MihomoService) adjustMihomoConfig(cfg config.MihomoConfig) error {
 	} else {
 		out = ensureTUNDisabled(out)
 	}
+	if cfg.Routing.TCP == config.RoutingModeTProxy {
+		out = ensureTopLevelKey(out, "tproxy-port", "7894")
+		out = ensureTopLevelKey(out, "routing-mark", "256")
+	}
+	out = applyAGHFrontDNSHijack(out, cfg)
 	if out == string(data) {
 		return nil
 	}
@@ -820,7 +841,8 @@ func (s *MihomoService) ValidateRouting(routingConfig config.RoutingConfig) (boo
 }
 
 func (s *MihomoService) GetDetailedHealth() map[string]interface{} {
-	return s.nftablesService.GetHealthDetails(s.cfgSnapshot().Routing)
+	cfg := s.cfgSnapshot()
+	return s.nftablesService.GetHealthDetails(s.routingWithCorePorts(cfg))
 }
 
 func (s *MihomoService) GetRoutingHealth() (bool, string, int64) {
@@ -841,11 +863,33 @@ func (s *MihomoService) startRoutingHealthCheck() {
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		// Fast TUN device watcher: core restart recreates the device;
+		// detect disappearance/reappearance within seconds instead of
+		// waiting for the health tick (Nikki hotplug lesson).
+		watch := time.NewTicker(2 * time.Second)
+		defer watch.Stop()
+		tunWasPresent := true
 		s.checkRoutingHealth()
 		for {
 			select {
 			case <-ticker.C:
 				s.checkRoutingHealth()
+			case <-watch.C:
+				cfg := s.cfgSnapshot()
+				if cfg.Routing.TCP != config.RoutingModeTUN {
+					continue
+				}
+				dev := cfg.Routing.TunDevice
+				if dev == "" {
+					dev = "Meta"
+				}
+				_, err := netlink.LinkByName(dev)
+				present := err == nil
+				if present != tunWasPresent {
+					tunWasPresent = present
+					logger.Warnf("TUN device %s presence changed: present=%v; checking routing health", dev, present)
+					s.checkRoutingHealth()
+				}
 			case <-stopChan:
 				return
 			}
@@ -905,16 +949,12 @@ func (s *MihomoService) checkRoutingHealth() {
 		}
 	}
 
-	if !shouldSetupRoutingFor(cfg.Routing) {
-		s.setHealth(true, "", 0)
-		return
-	}
 	if s.GetStatus() != "running" {
 		s.setHealth(false, "mihomo core is not running", 0)
 		return
 	}
 
-	ok, detail, checkable := s.nftablesService.RoutingInvariant(cfg.Routing)
+	ok, detail, checkable := s.nftablesService.RoutingInvariant(s.routingWithCorePorts(cfg))
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	start := time.Now()
@@ -932,13 +972,23 @@ func (s *MihomoService) checkRoutingHealth() {
 		}
 	}
 
+	if ok && cfg.Routing.AGHFront {
+		// Core is running here, so AGH's upstream exists and the probe
+		// is meaningful. Dead AGH = health red, never a routing repair
+		// and never a setup gate (deadlock, live 2026-12-16).
+		if aghOK, aghDetail := s.nftablesService.AGHAnswering(); !aghOK {
+			logger.Warnf("AGH health probe failed: %s", aghDetail)
+			s.setHealth(false, aghDetail, latency)
+			return
+		}
+	}
 	if ok {
 		s.setHealth(true, latencyNote, latency)
 		return
 	}
 	logger.Warnf("Routing invariant violated: %s", detail)
 	s.setHealth(false, detail, latency)
-	if checkable {
+	if checkable && !strings.HasPrefix(detail, "agh-not-answering") {
 		s.maybeReapplyRouting(cfg, detail)
 	}
 }
@@ -959,16 +1009,16 @@ func (s *MihomoService) maybeReapplyRouting(cfg config.MihomoConfig, detail stri
 	if s.GetStatus() != "running" {
 		return
 	}
-	if ok, _, _ := s.nftablesService.RoutingInvariant(cfg.Routing); ok {
+	if ok, _, _ := s.nftablesService.RoutingInvariant(s.routingWithCorePorts(cfg)); ok {
 		return
 	}
 	// A missing TUN interface cannot be fixed by re-applying our rules —
 	// Mihomo auto-route owns it. Only a core restart helps, and only when
 	// the user opted into restart-on-routing-failure.
-	if strings.HasPrefix(detail, "tun-interface-missing") {
+	if strings.HasPrefix(detail, "tun-interface-missing") || strings.HasPrefix(detail, "tun-auto-route-missing") {
 		if cfg.AutoRestart && cfg.AutoRestartOpts.OnRoutingFailure {
 			logger.Warn("TUN interface missing; restarting core (OnRoutingFailure)")
-			if err := s.restartLocked(cfg.Routing, false); err != nil {
+			if err := s.restartLocked(cfg, false); err != nil {
 				logger.Errorf("Restart on routing failure failed: %v", err)
 			}
 		} else {
@@ -976,8 +1026,178 @@ func (s *MihomoService) maybeReapplyRouting(cfg config.MihomoConfig, detail stri
 		}
 		return
 	}
-	logger.Info("Re-applying routing after invariant violation")
-	if err := s.nftablesService.SetupRouting(cfg.Routing); err != nil {
-		logger.Errorf("Routing re-apply failed: %v", err)
+	// Precise repair: only the state named by the invariant detail,
+	// no cleanup-first blackhole window (design stage 5).
+	logger.Infof("Repairing routing after invariant violation: %s", detail)
+	if err := s.nftablesService.RepairRouting(s.routingWithCorePorts(cfg), detail); err != nil {
+		logger.Errorf("Routing repair failed: %v", err)
 	}
+}
+
+// stripDNSHijack removes the tun.dns-hijack key and its list items.
+func stripDNSHijack(cfgText string) string {
+	lines := strings.Split(cfgText, "\n")
+	start, end := tunSectionBounds(lines)
+	if start < 0 {
+		return cfgText
+	}
+	var out []string
+	out = append(out, lines[:start+1]...)
+	skipping := false
+	hijackIndent := -1
+	for i := start + 1; i < end; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " \t"))
+		if skipping {
+			// List items / deeper-indented lines belong to dns-hijack.
+			if trimmed == "" || indent > hijackIndent || strings.HasPrefix(trimmed, "- ") {
+				continue
+			}
+			skipping = false
+		}
+		if strings.HasPrefix(trimmed, "dns-hijack:") {
+			// Inline value (dns-hijack: [any:53]) is a single line.
+			skipping = true
+			hijackIndent = indent
+			continue
+		}
+		out = append(out, lines[i])
+	}
+	out = append(out, lines[end:]...)
+	return strings.Join(out, "\n")
+}
+
+// --- AGH-front dns-hijack two-way (design §6) -------------------------------
+//
+// AGH-front strips tun.dns-hijack (it would bypass AGH filtering).
+// The user's original lines are saved next to the core config so
+// turning AGH-front off restores them exactly; the old one-way strip
+// permanently changed DNS behaviour.
+
+func dnsHijackStatePath(cfg config.MihomoConfig) string {
+	return filepath.Join(cfg.WorkingDir, "dns-hijack.state")
+}
+
+// extractDNSHijack returns the dns-hijack block lines from tun section.
+func extractDNSHijack(cfgText string) []string {
+	lines := strings.Split(cfgText, "\n")
+	start, end := tunSectionBounds(lines)
+	if start < 0 {
+		return nil
+	}
+	var block []string
+	capturing := false
+	hijackIndent := -1
+	for i := start + 1; i < end; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " \t"))
+		if capturing {
+			if trimmed == "" || indent > hijackIndent || strings.HasPrefix(trimmed, "- ") {
+				block = append(block, lines[i])
+				continue
+			}
+			break
+		}
+		if strings.HasPrefix(trimmed, "dns-hijack:") {
+			capturing = true
+			hijackIndent = indent
+			block = append(block, lines[i])
+		}
+	}
+	return block
+}
+
+func applyAGHFrontDNSHijack(cfgText string, cfg config.MihomoConfig) string {
+	statePath := dnsHijackStatePath(cfg)
+	if cfg.Routing.AGHFront {
+		if block := extractDNSHijack(cfgText); len(block) > 0 {
+			if err := os.WriteFile(statePath, []byte(strings.Join(block, "\n")+"\n"), 0600); err != nil {
+				logger.Warnf("AGH-front: save original dns-hijack: %v", err)
+			}
+		}
+		return stripDNSHijack(cfgText)
+	}
+	// AGH-front off: restore saved dns-hijack if currently absent.
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		return cfgText
+	}
+	if len(extractDNSHijack(cfgText)) > 0 {
+		_ = os.Remove(statePath)
+		return cfgText
+	}
+	lines := strings.Split(cfgText, "\n")
+	start, _ := tunSectionBounds(lines)
+	if start < 0 {
+		return cfgText
+	}
+	block := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	out := append([]string{}, lines[:start+1]...)
+	out = append(out, block...)
+	out = append(out, lines[start+1:]...)
+	_ = os.Remove(statePath)
+	logger.Info("AGH-front off: restored original tun.dns-hijack")
+	return strings.Join(out, "\n")
+}
+
+// corePorts parses tproxy-port and dns.listen port from core YAML so
+// routing setup/invariant use the ports the core actually listens on.
+func corePorts(cfgText string) (tproxyPort, dnsPort int) {
+	lines := strings.Split(cfgText, "\n")
+	inDNS := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if len(line) > 0 && line[0] != ' ' && line[0] != '\t' {
+			inDNS = trimmed == "dns:"
+			if v, ok := strings.CutPrefix(trimmed, "tproxy-port:"); ok {
+				tproxyPort, _ = strconv.Atoi(strings.TrimSpace(v))
+			}
+			continue
+		}
+		if inDNS {
+			if v, ok := strings.CutPrefix(trimmed, "listen:"); ok {
+				v = strings.Trim(strings.TrimSpace(v), `"'`)
+				if idx := strings.LastIndex(v, ":"); idx >= 0 {
+					dnsPort, _ = strconv.Atoi(v[idx+1:])
+				}
+			}
+		}
+	}
+	return tproxyPort, dnsPort
+}
+
+// routingWithCorePorts fills runtime TProxy/DNS ports from core YAML.
+func (s *MihomoService) routingWithCorePorts(cfg config.MihomoConfig) config.RoutingConfig {
+	routing := cfg.Routing
+	if data, err := os.ReadFile(cfg.ConfigPath); err == nil {
+		routing.TProxyPort, routing.DNSPort = corePorts(string(data))
+	}
+	return routing
+}
+
+// ensureTopLevelKey sets a top-level scalar key in core YAML.
+func ensureTopLevelKey(cfgText, key, value string) string {
+	lines := strings.Split(cfgText, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, key+":") {
+			lines[i] = key + ": " + value
+			return strings.Join(lines, "\n")
+		}
+	}
+	return key + ": " + value + "\n" + cfgText
+}
+
+// preflightCoreConfig runs `mihomo -t` on the adjusted config before
+// any state changes (design §5 step 3). A core binary that does not
+// support -t (very old) is reported, not silently skipped, unless it
+// is missing entirely (start will fail with a clearer error).
+func (s *MihomoService) preflightCoreConfig(cfg config.MihomoConfig) error {
+	if _, err := os.Stat(cfg.CorePath); err != nil {
+		return nil
+	}
+	out, err := exec.Command(cfg.CorePath, "-t", "-d", cfg.WorkingDir, "-f", cfg.ConfigPath).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("preflight: core config test failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

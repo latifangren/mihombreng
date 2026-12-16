@@ -75,7 +75,9 @@ func (tp *TProxyService) addPolicyRouting() error {
 			Mask: net.CIDRMask(0, 32),
 		},
 	}
-	netlink.RouteReplace(route4)
+	if err := netlink.RouteReplace(route4); err != nil {
+		return fmt.Errorf("tproxy local route v4 table %d: %w", tp.routeTable, err)
+	}
 
 	rule4 := netlink.NewRule()
 	rule4.Family = unix.AF_INET
@@ -85,8 +87,10 @@ func (tp *TProxyService) addPolicyRouting() error {
 	rule4.Mask = &mask
 	rule4.Priority = tp.rulePref
 
-	netlink.RuleDel(rule4)
-	netlink.RuleAdd(rule4)
+	_ = netlink.RuleDel(rule4)
+	if err := netlink.RuleAdd(rule4); err != nil {
+		return fmt.Errorf("tproxy policy rule v4 mark %#x table %d: %w", tp.tproxyMark, tp.routeTable, err)
+	}
 
 	route6 := &netlink.Route{
 		LinkIndex: lo.Attrs().Index,
@@ -98,7 +102,10 @@ func (tp *TProxyService) addPolicyRouting() error {
 			Mask: net.CIDRMask(0, 128),
 		},
 	}
-	netlink.RouteReplace(route6)
+	if err := netlink.RouteReplace(route6); err != nil {
+		// IPv6 may be disabled on the box; log, do not fail v4 setup.
+		logger.Warnf("TPROXY policy routing v6 route: %v", err)
+	}
 
 	rule6 := netlink.NewRule()
 	rule6.Family = unix.AF_INET6
@@ -108,8 +115,10 @@ func (tp *TProxyService) addPolicyRouting() error {
 	rule6.Mask = &mask6
 	rule6.Priority = tp.rulePref
 
-	netlink.RuleDel(rule6)
-	netlink.RuleAdd(rule6)
+	_ = netlink.RuleDel(rule6)
+	if err := netlink.RuleAdd(rule6); err != nil {
+		logger.Warnf("TPROXY policy routing v6 rule: %v", err)
+	}
 
 	logger.Info("TPROXY policy routing configured successfully")
 	return nil
@@ -273,6 +282,12 @@ func (tp *TProxyService) createRules() error {
 	tp.addPreroutingRules(table, preroutingChain, reservedIPSet, reservedIP6Set, bypassMACSet, bypassIPSet, bypassIP6Set)
 	tp.addOutputRules(table, outputChain, reservedIPSet, reservedIP6Set, bypassIPSet, bypassIP6Set)
 
+	if tp.routingConfig.AGHFront {
+		// AGH in front: client DNS must reach AdGuard Home, not be
+		// redirected to Mihomo DNS bypassing the filter.
+		logger.Info("TPROXY: AGH-front, skipping DNS redirect chains")
+		return nil
+	}
 	// Intercept IPv6 DNS requests
 	dnsPreroutingChain := tp.conn.AddChain(&nftables.Chain{
 		Name:     "dns_prerouting",
@@ -290,7 +305,11 @@ func (tp *TProxyService) createRules() error {
 		Priority: nftables.ChainPriorityRef(-100),
 	})
 
-	dnsPortData := []byte{byte(1053 >> 8), byte(1053 & 0xFF)}
+	dnsPort := tp.routingConfig.DNSPort
+	if dnsPort == 0 {
+		dnsPort = 1053
+	}
+	dnsPortData := []byte{byte(dnsPort >> 8), byte(dnsPort & 0xFF)}
 
 	// TCP IPv6 DNS redirect (prerouting)
 	tp.conn.AddRule(&nftables.Rule{

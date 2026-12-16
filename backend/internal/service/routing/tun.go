@@ -22,9 +22,11 @@ import (
 // parallel with Mihomo's auto-route, while its cleanup deleted Mihomo's
 // table-2022/priority-9000 rules. TUN mode now has exactly one routing
 // manager: Mihomo auto-route (adjustMihomoConfig forces auto-route and
-// auto-detect-interface on). Accept/forward policy for the TUN device is
-// the firewall owner's job (e.g. an OpenWrt fw4 zone for the device),
-// not something to smuggle into fw4 chains at position 0.
+// auto-detect-interface on). Accept/forward policy for the TUN device
+// is NOT smuggled into fw4 chains at position 0; on OpenWrt the device
+// is registered in the lan fw4 zone via UCI instead (openwrt.go),
+// because fw4's forward policy drop otherwise rejects LAN->TUN and
+// clients lose internet (live incident 2026-12-16).
 //
 // What remains here is narrow legacy cleanup of exactly what old
 // mihombreng versions installed, so upgrades don't leave stale state:
@@ -67,14 +69,25 @@ func (t *TUNService) Setup(_ *nftables.Conn, routingConfig config.RoutingConfig)
 
 	// waitForMihomoReady already gated on the interface; re-check with a
 	// short grace in case SetupRouting is called standalone.
+	found := false
 	for i := 0; i < 20; i++ {
 		if _, err := netlink.LinkByName(dev); err == nil {
-			logger.Infof("TUN interface %s present; routing owned by Mihomo auto-route", dev)
-			return nil
+			found = true
+			break
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return fmt.Errorf("TUN device %s not found (Mihomo auto-route did not create it)", dev)
+	if !found {
+		return fmt.Errorf("TUN device %s not found (Mihomo auto-route did not create it)", dev)
+	}
+	// OpenWrt: without the TUN device in the lan fw4 zone, fw4 rejects
+	// LAN->TUN forwarding and clients have no internet. This is part
+	// of TUN setup, not an undocumented manual step.
+	if err := ensureTunZone(dev); err != nil {
+		return fmt.Errorf("register TUN device in fw4 lan zone: %w", err)
+	}
+	logger.Infof("TUN interface %s present; routing owned by Mihomo auto-route", dev)
+	return nil
 }
 
 // Cleanup removes only legacy mihombreng TUN state (see type comment).

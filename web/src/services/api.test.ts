@@ -128,6 +128,7 @@ describe("normalizeAppConfig & configApi.getConfig", () => {
       UDP: "tun",
       TunDevice: "utun",
       TunStack: "system",
+      AGHFront: false,
       BypassMACs: ["00:11:22:33:44:55"],
       BypassIPs: [],
       BypassIP6s: [],

@@ -625,6 +625,20 @@ export default function SettingsPage() {
             Disable: no transparent interception.
           </p>
 
+          <div className="mt-3">
+            <ConfigCheckbox
+              label="AdGuard Home in Front (AGH-front)"
+              description="Clients -> AGH :53 -> Mihomo DNS. Removes tun dns-hijack / TProxy DNS redirect so AGH filtering is not bypassed; ensures DHCP DNS option on OpenWrt."
+              checked={config.mihomo.Routing.AGHFront ?? false}
+              onChange={(v) => handleRoutingChange("AGHFront", v)}
+            />
+            {routingModeOf(config.mihomo.Routing) === "tun" && (
+              <p className="mt-2 font-mono text-[10px] text-warning">
+                Bypass MAC/IP lists do not apply in TUN mode (Mihomo auto-route owns routing); use tun.route-exclude-address in the core config.
+              </p>
+            )}
+          </div>
+
           <div className="mt-3 space-y-3">
             {routingModeOf(config.mihomo.Routing) === "tun" && (
               <>

@@ -19,13 +19,18 @@ type fakeRouting struct {
 	mu        sync.Mutex
 	setups    int
 	cleanups  int
+	setupErr  error
 	invariant func(config.RoutingConfig) (bool, string, bool)
+	aghErr    string
 }
 
-func (f *fakeRouting) SetupRouting(config.RoutingConfig) error {
+func (f *fakeRouting) SetupRouting(rc config.RoutingConfig) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.setups++
+	if rc.TCP == config.RoutingModeTProxy {
+		return f.setupErr
+	}
 	return nil
 }
 func (f *fakeRouting) CleanupAllRouting() error {
@@ -40,6 +45,16 @@ func (f *fakeRouting) ValidateRouting(config.RoutingConfig) (bool, []string) {
 }
 func (f *fakeRouting) GetHealthDetails(config.RoutingConfig) map[string]interface{} {
 	return map[string]interface{}{}
+}
+func (f *fakeRouting) InstalledRoutingState() map[string]interface{} {
+	return map[string]interface{}{"present": false}
+}
+func (f *fakeRouting) RepairRouting(config.RoutingConfig, string) error { return nil }
+func (f *fakeRouting) AGHAnswering() (bool, string) {
+	if f.aghErr != "" {
+		return false, f.aghErr
+	}
+	return true, ""
 }
 func (f *fakeRouting) RoutingInvariant(rc config.RoutingConfig) (bool, string, bool) {
 	if f.invariant != nil {
@@ -59,6 +74,7 @@ func newTestService(t *testing.T) (svc *MihomoService, dir, countFile, crashFile
 	termFile = filepath.Join(dir, "term")
 	corePath := filepath.Join(dir, "fake-mihomo")
 	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "-t" ]; then exit 0; fi
 echo start >> %q
 if [ -f %q ]; then exit 1; fi
 trap 'echo term >> %q; exit 0' TERM
@@ -296,5 +312,115 @@ func TestEnsureTUNEnabledForcesAutoRouteKeepsDNSHijack(t *testing.T) {
 	out = ensureTUNDisabled("tun:\n  enable: true\nsniffer:\n  enable: true\n")
 	if !strings.Contains(out, "tun:\n  enable: false") || strings.Count(out, "enable: true") != 1 {
 		t.Errorf("ensureTUNDisabled wrong:\n%s", out)
+	}
+}
+
+func TestStripDNSHijackForAGHFront(t *testing.T) {
+	in := "mixed-port: 7890\ntun:\n  enable: true\n  device: Meta\n  dns-hijack:\n    - any:53\n  auto-route: true\ndns:\n  listen: 0.0.0.0:1053\n"
+	out := stripDNSHijack(in)
+	if strings.Contains(out, "dns-hijack") || strings.Contains(out, "any:53") {
+		t.Errorf("dns-hijack not stripped:\n%s", out)
+	}
+	for _, want := range []string{"device: Meta", "auto-route: true", "listen: 0.0.0.0:1053"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	// Inline form and absent tun section are handled.
+	out = stripDNSHijack("tun:\n  dns-hijack: [any:53]\n  enable: true\n")
+	if strings.Contains(out, "dns-hijack") || !strings.Contains(out, "enable: true") {
+		t.Errorf("inline dns-hijack not stripped:\n%s", out)
+	}
+	if got := stripDNSHijack("mixed-port: 7890\n"); got != "mixed-port: 7890\n" {
+		t.Errorf("no tun section must be unchanged, got %q", got)
+	}
+}
+
+// Mode-switch transaction: a failed start with the new config rolls
+// back the FULL previous config, not only routing (design §5).
+func TestUpdateAppConfigRollbackRestoresFullConfig(t *testing.T) {
+	svc, _, _, _, _ := newTestService(t)
+	if err := svc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	fr := svc.nftablesService.(*fakeRouting)
+	fr.mu.Lock()
+	fr.setupErr = fmt.Errorf("invariant violated")
+	fr.mu.Unlock()
+	next := svc.GetAppConfig()
+	next.LogFile = "/nonexistent-dir-xyz/core.log"
+	next.Routing.TCP, next.Routing.UDP = config.RoutingModeTProxy, config.RoutingModeTProxy
+	if err := svc.UpdateAppConfig(next); err == nil {
+		t.Fatal("UpdateAppConfig with failing routing setup must error")
+	}
+	got := svc.GetAppConfig()
+	if got.LogFile == next.LogFile {
+		t.Fatal("rollback must restore full previous config, LogFile still new")
+	}
+	if got.Routing.TCP != config.RoutingModeDisable {
+		t.Fatalf("rollback routing = %s, want disable", got.Routing.TCP)
+	}
+	if svc.GetStatus() != "running" {
+		t.Fatal("rollback must restart core with previous config")
+	}
+	fr.mu.Lock()
+	fr.setupErr = nil
+	fr.mu.Unlock()
+}
+
+func TestAGHFrontDNSHijackTwoWay(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.MihomoConfig{WorkingDir: dir, Routing: config.RoutingConfig{AGHFront: true}}
+	in := "tun:\n  enable: true\n  dns-hijack:\n    - any:53\n  auto-route: true\n"
+	out := applyAGHFrontDNSHijack(in, cfg)
+	if strings.Contains(out, "dns-hijack") {
+		t.Fatalf("AGH on must strip dns-hijack:\n%s", out)
+	}
+	cfg.Routing.AGHFront = false
+	restored := applyAGHFrontDNSHijack(out, cfg)
+	if !strings.Contains(restored, "dns-hijack:") || !strings.Contains(restored, "- any:53") {
+		t.Fatalf("AGH off must restore dns-hijack:\n%s", restored)
+	}
+	// Second off is a no-op (state consumed, block present).
+	if again := applyAGHFrontDNSHijack(restored, cfg); again != restored {
+		t.Fatalf("restore must be idempotent:\n%s", again)
+	}
+}
+
+func TestCorePortsParse(t *testing.T) {
+	tp, dns := corePorts("tproxy-port: 7894\ndns:\n  enable: true\n  listen: 0.0.0.0:1053\ntun:\n  enable: true\n")
+	if tp != 7894 || dns != 1053 {
+		t.Fatalf("corePorts = %d/%d, want 7894/1053", tp, dns)
+	}
+	tp, dns = corePorts("mixed-port: 7890\n")
+	if tp != 0 || dns != 0 {
+		t.Fatalf("absent ports must be 0, got %d/%d", tp, dns)
+	}
+}
+
+func TestPreflightRejectsBadCoreConfigBeforeStart(t *testing.T) {
+	svc, dir, countFile, _, _ := newTestService(t)
+	// Replace fake core with one whose -t fails.
+	bad := filepath.Join(dir, "bad-mihomo")
+	if err := os.WriteFile(bad, []byte("#!/bin/sh\nif [ \"$1\" = \"-t\" ]; then echo 'config error' >&2; exit 1; fi\nwhile true; do sleep 1; done\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	svc.appConfig.Mihomo.CorePath = bad
+	if err := svc.Start(); err == nil || !strings.Contains(err.Error(), "preflight") {
+		t.Fatalf("Start must fail at preflight, got %v", err)
+	}
+	if countStarts(t, countFile) != 0 {
+		t.Fatal("core must not start when preflight fails")
+	}
+}
+
+func TestEnsureTopLevelKeyAlignsTProxy(t *testing.T) {
+	out := ensureTopLevelKey("tproxy-port: 7895\nmixed-port: 7890\n", "tproxy-port", "7894")
+	if !strings.Contains(out, "tproxy-port: 7894") || strings.Contains(out, "7895") {
+		t.Fatalf("tproxy-port not aligned:\n%s", out)
+	}
+	out = ensureTopLevelKey("mixed-port: 7890\n", "routing-mark", "256")
+	if !strings.HasPrefix(out, "routing-mark: 256\n") {
+		t.Fatalf("routing-mark not prepended:\n%s", out)
 	}
 }
